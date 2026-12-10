@@ -22,6 +22,10 @@ Docker containers.
 - A configurable `0–180` minute preview interval in half-minute steps; `0`
   keeps the card live only while it is visible
 - Doorbell rings never answer, start, stop, or otherwise take over the camera
+- A **Doorbell** event entity (`device_class: doorbell`) for automations and
+  HomeKit doorbell notifications
+- An opt-in **Shared panel mode** for apartment panels that accept only one
+  connected flat at a time
 - No audio or call controls in this camera-focused beta
 - Simple configuration through Home Assistant UI
 - Works with Comelit intercom models that support the ICONA Bridge protocol
@@ -140,6 +144,31 @@ three-minute safety limit.
 
 Start video and Stop video entities are no longer created or required.
 
+### Doorbell event
+
+`event.comelit_intercom_doorbell` fires with event type `ring` each time the
+panel rings your flat (the `address` attribute holds the apartment address).
+Only rings are reported, so door-open confirmations and ended calls never look
+like a doorbell press. Use it as an automation trigger, or link it to the
+camera as the doorbell sensor in the HomeKit integration to get native
+doorbell chimes on Apple devices.
+
+### Shared panel mode
+
+Many apartment entrance panels accept only one connected flat at a time. While
+this integration holds a session, neighbours see the panel as busy. Enable the
+`Shared panel mode` switch (off by default) to contact the panel only when it
+is needed:
+
+- Camera stills (dashboards, HomeKit tiles, notifications) are answered from
+  the last cached image and never open a session, except during the two
+  minutes after a ring, so a ring notification can show who is at the door.
+- Live video opens only for Home Assistant's own WebRTC live view and is
+  released when the viewer closes. Stream requests without a WebRTC viewer,
+  such as HomeKit live video or HLS, receive no stream source. On some panels
+  these sessions receive no media and fail to close cleanly, leaving the panel
+  busy.
+
 ## How It Works
 
 ### Protocol Overview
@@ -194,6 +223,7 @@ The integration consists of:
 - **config_flow.py**: UI configuration flow with automatic token extraction
 - **coordinator.py**: Data update coordinator for efficient polling
 - **button.py**: Button entities for door control
+- **event.py**: Doorbell event entity fed by the VIP push listener
 - **camera.py**: Home Assistant camera entity backed by the local RTSP relay
 - **video/**: Outbound call signaling, RTP reception, H.264 decoding, and RTSP serving
 

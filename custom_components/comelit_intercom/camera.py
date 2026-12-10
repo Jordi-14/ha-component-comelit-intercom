@@ -30,6 +30,7 @@ from .coordinator import (
     ComelitDataUpdateCoordinator,
 )
 from .placeholder import PLACEHOLDER_JPEG
+from .video.models import PushEvent
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +38,8 @@ SNAPSHOT_MAX_AGE = 15.0
 SNAPSHOT_FIRST_LOAD_TIMEOUT = 9.0
 LIVE_VIEW_MAX_SECONDS = 180.0
 LIVE_VIEW_CLOSE_GRACE = 3.0
+# In shared panel mode, stills may contact the panel for this long after a ring.
+RING_STILL_WINDOW = 120.0
 
 
 async def async_setup_entry(
@@ -76,6 +79,7 @@ class ComelitIntercomCamera(Camera):
         self._owned_webrtc_sessions: set[str] = set()
         self._last_image: bytes | None = None
         self._last_image_monotonic = 0.0
+        self._ring_still_until = 0.0
         self._snapshot_task: asyncio.Task[bytes | None] | None = None
         self._live_stop_task: asyncio.Task[None] | None = None
         self._live_stop_committed = False
@@ -103,8 +107,18 @@ class ComelitIntercomCamera(Camera):
             "last_end_at": self._coordinator.last_video_end_at,
         }
 
+    @property
+    def _shared_panel_mode(self) -> bool:
+        """Return whether panel access is limited to rings and WebRTC viewers."""
+        return self._coordinator.shared_panel_mode is True
+
     async def stream_source(self) -> str | None:
         """Start the panel stream on demand and return its local RTSP relay."""
+        if self._shared_panel_mode and not self._owned_webrtc_sessions:
+            # HomeKit and HLS request a source without a WebRTC viewer. On
+            # shared panels such sessions can leave the panel busy for other
+            # flats, so only Home Assistant's own live view may open video.
+            return None
         self._cancel_live_stop()
         if not self.is_streaming:
             try:
@@ -163,6 +177,10 @@ class ComelitIntercomCamera(Camera):
             and time.monotonic() - self._last_image_monotonic < SNAPSHOT_MAX_AGE
         ):
             return self._last_image
+
+        if self._shared_panel_mode and time.monotonic() >= self._ring_still_until:
+            # No recent ring: answer from cache without contacting the panel.
+            return self._last_image or PLACEHOLDER_JPEG
 
         if self._snapshot_task is None or self._snapshot_task.done():
             self._snapshot_task = asyncio.create_task(self._async_refresh_snapshot())
@@ -239,6 +257,14 @@ class ComelitIntercomCamera(Camera):
         self._remove_state_callback = self._coordinator.add_video_state_change_callback(
             self._async_video_state_changed
         )
+        self.async_on_remove(self._coordinator.add_push_callback(self._handle_push))
+
+    @callback
+    def _handle_push(self, event: PushEvent) -> None:
+        """Open a short window for fresh stills after a doorbell ring."""
+        if event.event_type == "ring":
+            self._ring_still_until = time.monotonic() + RING_STILL_WINDOW
+            self._last_image_monotonic = 0.0
 
     async def async_will_remove_from_hass(self) -> None:
         """Unregister callbacks when the entity is removed."""
