@@ -60,11 +60,26 @@
     "switch": {
       "automatic_still_previews": {
         "name": "Automatic still previews"
+      },
+      "shared_panel_mode": {
+        "name": "Shared panel mode"
       }
     },
     "number": {
       "still_preview_interval": {
         "name": "Still preview interval"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Doorbell",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ring": "Ring"
+            }
+          }
+        }
       }
     }
   }

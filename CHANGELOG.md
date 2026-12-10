@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add a `Doorbell` event entity (`device_class: doorbell`) that fires only for
+  rings, so it can drive automations and HomeKit doorbell notifications.
+- Add an opt-in `Shared panel mode` switch for single-client apartment panels:
+  stills are served from cache except for two minutes after a ring, and only
+  Home Assistant WebRTC viewers may open live video.
+
 ## 1.4.3
 
 - Publish the tested camera and transport changes on the main branch.

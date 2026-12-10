@@ -84,6 +84,7 @@ from custom_components.comelit_intercom.video.exceptions import (  # noqa: E402
 from custom_components.comelit_intercom.video.models import (  # noqa: E402
     DeviceConfig,
     Door,
+    PushEvent,
 )
 from custom_components.comelit_intercom.video.protocol import (  # noqa: E402
     encode_self_view_audio_config_ack,
@@ -472,6 +473,58 @@ async def test_camera_uses_a_cached_still_without_reopening_the_panel() -> None:
 
 @pytest.mark.asyncio
 @requires_homeassistant
+async def test_shared_panel_mode_serves_stills_without_contacting_the_panel() -> None:
+    """Without a recent ring, stills never open a panel session."""
+    coordinator = _camera_coordinator()
+    coordinator.shared_panel_mode = True
+    coordinator.async_capture_video_snapshot = AsyncMock(return_value=b"jpeg")
+    camera = ComelitIntercomCamera(coordinator)
+
+    assert await camera.async_camera_image() == camera_module.PLACEHOLDER_JPEG
+
+    coordinator.async_capture_video_snapshot.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@requires_homeassistant
+async def test_shared_panel_mode_allows_fresh_stills_after_a_ring() -> None:
+    """A ring opens a short window in which stills may contact the panel."""
+    coordinator = _camera_coordinator()
+    coordinator.shared_panel_mode = True
+    jpeg = b"\xff\xd8visitor\xff\xd9"
+    coordinator.async_capture_video_snapshot = AsyncMock(return_value=jpeg)
+    camera = ComelitIntercomCamera(coordinator)
+
+    camera._handle_push(PushEvent(event_type="door_opened"))
+    assert await camera.async_camera_image() == camera_module.PLACEHOLDER_JPEG
+
+    camera._handle_push(PushEvent(event_type="ring"))
+    assert await camera.async_camera_image() == jpeg
+    coordinator.async_capture_video_snapshot.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@requires_homeassistant
+async def test_shared_panel_mode_only_streams_for_webrtc_viewers() -> None:
+    """HomeKit/HLS stream requests must not open panel video."""
+    coordinator = _camera_coordinator()
+    coordinator.shared_panel_mode = True
+    coordinator.async_start_video = AsyncMock()
+    camera = ComelitIntercomCamera(coordinator)
+
+    assert await camera.stream_source() is None
+    coordinator.async_start_video.assert_not_awaited()
+
+    camera._owned_webrtc_sessions.add("viewer")
+    try:
+        assert await camera.stream_source() == f"{coordinator.rtsp_url}?session=7"
+    finally:
+        camera._cancel_live_stop()
+    coordinator.async_start_video.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@requires_homeassistant
 async def test_camera_is_created_without_any_door_controls() -> None:
     """Video availability is independent of optional door address books."""
     coordinator = _camera_coordinator()
@@ -695,14 +748,15 @@ async def test_short_snapshot_session_is_released_without_a_receiver() -> None:
 def test_integration_exposes_camera_doors_and_preview_controls() -> None:
     """The stable camera keeps doors and adds privacy preview settings."""
     setup_source = (COMPONENT_DIR / "__init__.py").read_text(encoding="utf-8")
-    for platform in ("BUTTON", "CAMERA", "NUMBER", "SWITCH"):
+    for platform in ("BUTTON", "CAMERA", "EVENT", "NUMBER", "SWITCH"):
         assert f"Platform.{platform}" in setup_source
     assert "_remove_obsolete_intercom_entities" in setup_source
     button_source = (COMPONENT_DIR / "button.py").read_text(encoding="utf-8")
     assert "ComelitDoorButton" in button_source
     assert "ComelitStartVideoButton" not in button_source
     assert "ComelitStopVideoButton" not in button_source
-    assert not (COMPONENT_DIR / "event.py").exists()
+    event_source = (COMPONENT_DIR / "event.py").read_text(encoding="utf-8")
+    assert "_attr_event_types = [EVENT_RING]" in event_source
     assert (COMPONENT_DIR / "number.py").exists()
     assert (COMPONENT_DIR / "switch.py").exists()
     card_source = (COMPONENT_DIR / "www" / "comelit-intercom-card.js").read_text(

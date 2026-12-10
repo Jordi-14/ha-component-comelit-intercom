@@ -88,6 +88,10 @@ class ComelitDataUpdateCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # to wait briefly instead of returning None while CTPP is in flight.
         self._video_ready_event: asyncio.Event = asyncio.Event()
         self._rtsp_server: LocalRtspServer | None = None
+        # Shared entrance panels accept one connected flat at a time. When
+        # enabled, the panel is only contacted shortly after a ring or for a
+        # Home Assistant WebRTC live view (see camera.py and switch.py).
+        self.shared_panel_mode: bool = False
         self._rtsp_url: str | None = None
         self._vip_listener: VipEventListener | None = None
         # LE32 counter sent in the last CTPP init on the shared connection;
