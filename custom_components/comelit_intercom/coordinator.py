@@ -1624,6 +1624,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 auto_timeout=auto_timeout,
                 video_quality=self.config_entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
                 protocol_profile=self.config_entry.options.get("protocol_profile", "6741w"),
+                selector_handshake=force_restart or not identify_route,
                 registration_ack_ts=(self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF if self._ctpp_init_ts else 0,
                 on_ctpp_init=self._remember_ctpp_init,
                 rtsp_server=self._rtsp_server,

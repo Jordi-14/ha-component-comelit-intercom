@@ -104,7 +104,7 @@ class FakeComelitDevice:
     new-call answer_peer (0x1840 with ACTION_PEER at body[8:10]).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, expect_initial_zero: bool = True) -> None:
         self._server: asyncio.Server | None = None
         self._writer: asyncio.StreamWriter | None = None
 
@@ -122,6 +122,8 @@ class FakeComelitDevice:
         # it the panel never enters the answered state and the selector relay
         # does not advance on the next call (field-measured 2026-12-12).
         self.hangup_zero_count: int = 0
+        self.expect_initial_zero = expect_initial_zero
+        self.manual_peer_received = asyncio.Event()
 
         # Set when the new-call answer_peer (0x1840/0x0070) is received
         self.renewal_done: asyncio.Event = asyncio.Event()
@@ -273,7 +275,10 @@ class FakeComelitDevice:
                 self.hangup_zero_count += 1
             elif len(body) >= 10 and body[8:10] == b"\x00\x70":
                 assert len(body) == 48 and body[22:24] == b"\x00\x00"
-                assert self.hangup_zero_count == 1, "HANGUP/ZERO must be sent before the peer"
+                assert self.hangup_zero_count == int(self.expect_initial_zero), (
+                    "Wrong initial ZERO for the selected profile"
+                )
+                self.manual_peer_received.set()
                 await self._on_manual_peer()
             # 0x000A (rtpc_link from client), other → ignore
 
@@ -408,9 +413,12 @@ async def test_video_flow_start_renewal_stop():
 
 
 @pytest.mark.asyncio
-async def test_video_flow_session_stops_cleanly_without_renewal():
+@pytest.mark.parametrize(
+    "profile,selector_handshake,initial_zero", [("6701w", False, 1), ("6741w", False, 0), ("6741w", True, 1)]
+)
+async def test_video_flow_session_stops_cleanly_without_renewal(profile, selector_handshake, initial_zero):
     """Session can be stopped before any CALL_END arrives."""
-    device = FakeComelitDevice()
+    device = FakeComelitDevice(expect_initial_zero=bool(initial_zero))
     await device.start()
 
     client = IconaBridgeClient(device.host, device.port)
@@ -432,6 +440,8 @@ async def test_video_flow_session_stops_cleanly_without_renewal():
             client=client,
             config=config,
             auto_timeout=False,
+            protocol_profile=profile,
+            selector_handshake=selector_handshake,
         )
 
         with (
@@ -452,6 +462,8 @@ async def test_video_flow_session_stops_cleanly_without_renewal():
         ):
             await session.start()
             assert session.active is True
+            await asyncio.wait_for(device.manual_peer_received.wait(), timeout=3)
+            assert device.hangup_zero_count == initial_zero
 
             # Stop before CALL_END fires (it is scheduled 200 ms after
             # manual-view peer — stop immediately).

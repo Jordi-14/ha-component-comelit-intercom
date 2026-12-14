@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0b2
+
+- Keep the camera-selector ZERO acknowledgement out of ordinary 6741W manual viewing, following the captured audio sequence.
+- Retain the acknowledgement for 6701W and explicit selector/priming sessions.
+- Add loopback wire regressions for both profiles and selector sessions.
+
 ## 2.0.0b1
 
 - Consolidate the maintained intercom core, 6741W media work and verified multi-entrance routing.

@@ -100,6 +100,7 @@ class VideoCallSession:
     _outbound_device_rtpc: Channel | None = None
     _outbound_entrance = ""
     _protocol_profile = "6701w"
+    _selector_handshake = False
     _answer_task: asyncio.Task[None] | None = None
 
     def __init__(
@@ -114,6 +115,7 @@ class VideoCallSession:
         on_release: Callable[[int], None] | None = None,
         video_quality: str = DEFAULT_VIDEO_QUALITY,
         protocol_profile: str = "6701w",
+        selector_handshake: bool = False,
         registration_ack_ts: int = 0,
         on_ctpp_init: Callable[[int], None] | None = None,
         on_media_reestablished: Callable[[], None] | None = None,
@@ -124,6 +126,7 @@ class VideoCallSession:
             raise ValueError("Unsupported answer protocol profile")
         self._video_quality = video_quality
         self._protocol_profile = protocol_profile
+        self._selector_handshake = selector_handshake
         self._inbound = False
         self._registration_ack_ts = registration_ack_ts
         self._on_ctpp_init = on_ctpp_init
@@ -553,17 +556,7 @@ class VideoCallSession:
             # Read and ACK device's CTPP RTPC link (0x1840/0x000A)
             call_counter = await self._ack_device_rtpc_link(client, ctpp, our_addr, entrance_addr, call_counter)
 
-            # Step 9b: initial HANGUP/ZERO (0x1840/0x0000) — "call accepted".
-            # 1.6.0 sent it and the selector relay advanced on every switch;
-            # the 1.5.13 base dropped it ("prevents manual-view audio"), and
-            # in the field the relay stopped moving (2026-12-12: three toggles
-            # showed the identical frame while the label alternated). The
-            # panel only treats a later call_init as a NEW call — and advances
-            # the relay — when the previous call reached this answered state.
-            call_counter += _CTR_INCR_BYTE4
-            hangup_zero = encode_call_response_ack(our_addr, entrance_addr, call_counter, prefix=0x1840)
-            await client.send_binary(ctpp, hangup_zero)
-            _LOGGER.debug("Sent initial HANGUP/ZERO (call accepted), counter=0x%08X", call_counter)
+            call_counter = await self._send_initial_acceptance(ctpp, our_addr, entrance_addr, call_counter)
             self._outbound_device_rtpc = device_rtpc
 
             # Step 10: Set media req_id and start decoder immediately.
@@ -1198,6 +1191,15 @@ class VideoCallSession:
 
         _LOGGER.debug("Re-establish: done, counter=0x%08X", call_counter)
         return call_counter
+
+    async def _send_initial_acceptance(self, ctpp: Channel, our_addr: str, entrance: str, counter: int) -> int:
+        """Keep the selector/6701W ZERO out of the 6741W manual-audio flow."""
+        if self._protocol_profile == "6741w" and not self._selector_handshake:
+            return counter
+        counter += _CTR_INCR_BYTE4
+        await self._client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance, counter, prefix=0x1840))
+        _LOGGER.debug("Sent selector/6701W initial ZERO, counter=0x%08X", counter)
+        return counter
 
     async def _run_answer_sequence(
         self,
