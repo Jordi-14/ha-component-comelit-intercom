@@ -261,10 +261,15 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                 owned
                 and session is not None
                 and self.coordinator.video_session is session
-                and not self._pending_candidates
-                and not self._webrtc_sessions
+                and not self.coordinator.inbound_ring_pending
             ):
-                await self.coordinator.async_stop_video()
+                if self._pending_candidates or self._webrtc_sessions:
+                    # The native player can request a thumbnail before its
+                    # WebRTC offer. Transfer this short call to those viewers
+                    # so their final close still releases the intercom.
+                    self._viewer_started_video = True
+                else:
+                    await self.coordinator.async_stop_video()
         return self._last_image or PLACEHOLDER_JPEG
 
     async def async_added_to_hass(self) -> None:

@@ -957,3 +957,66 @@ def camera_platform_context():
         "custom_components.comelit_intercom.camera.entity_platform.async_get_current_platform", return_value=MagicMock()
     ):
         yield
+
+
+class TestSnapshotViewerHandoff:
+    @staticmethod
+    def prepare(camera):
+        session = MagicMock()
+        session.rtp_receiver.get_jpeg_frame = AsyncMock(return_value=b"jpeg")
+
+        async def start(**kwargs):
+            camera.coordinator.video_session = session
+            return session
+
+        camera.coordinator.async_start_video = AsyncMock(side_effect=start)
+        return session
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pending", [False, True])
+    async def test_last_viewer_releases_call_started_by_its_thumbnail(self, camera, pending):
+        _wire_hass(camera)
+        self.prepare(camera)
+        if pending:
+            camera._pending_candidates["viewer"] = []
+        else:
+            ws = MagicMock()
+            ws.close = AsyncMock()
+            camera._webrtc_sessions["viewer"] = (ws, MagicMock())
+
+        assert await camera._refresh_snapshot() == b"jpeg"
+        camera.coordinator.async_stop_video.assert_not_awaited()
+        assert camera._viewer_started_video
+        with patch("custom_components.comelit_intercom.camera.VIEWER_HANGUP_DELAY", 0):
+            camera.close_webrtc_session("viewer")
+            await camera._hangup_task
+        camera.coordinator.async_stop_video.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_thumbnail_alone_releases_its_call(self, camera):
+        self.prepare(camera)
+        await camera._refresh_snapshot()
+        camera.coordinator.async_stop_video.assert_awaited_once()
+        assert not camera._viewer_started_video
+
+    @pytest.mark.asyncio
+    async def test_thumbnail_does_not_adopt_an_existing_manual_call(self, camera):
+        session = self.prepare(camera)
+        camera.coordinator.video_session = session
+        camera._pending_candidates["viewer"] = []
+        await camera._refresh_snapshot()
+        assert not camera._viewer_started_video
+        camera.coordinator.async_stop_video.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_incoming_ring_is_preserved_when_thumbnail_finishes(self, camera):
+        session = self.prepare(camera)
+
+        async def ring_during_capture():
+            camera.coordinator.inbound_ring_pending = True
+            return b"jpeg"
+
+        session.rtp_receiver.get_jpeg_frame.side_effect = ring_during_capture
+        await camera._refresh_snapshot()
+        assert not camera._viewer_started_video
+        camera.coordinator.async_stop_video.assert_not_awaited()

@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0b4
+
+- Transfer calls started by a native player thumbnail to its live viewers, so closing the last viewer releases the intercom.
+- Preserve an incoming ring that takes over while a thumbnail is being captured.
+
 ## 2.0.0b3
 
 - Retain watched active calls across the 120-second watchdog instead of destroying their media transport.
