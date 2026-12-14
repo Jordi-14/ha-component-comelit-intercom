@@ -1149,8 +1149,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
            uses the OPEN + CONFIRM sequence (the in-call frames did not
            actuate the relay in field tests; the physical relay keeps the
            route when the call ends).
-        5. ``stop_after`` ends the session; by default it stays on (its own
-           120 s timeout applies) so you can keep watching the entrance.
+        5. ``stop_after`` ends the session; by default it stays on while watched,
+           with the unattended-call timeout applying after viewers leave.
 
         ``verify=False`` selects the direct path: no fingerprint, just advance
         the relay one step from the manual rest position and strike. It is the
@@ -1682,8 +1682,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         The intercom only streams during a call, so opening the camera with
         no session would show nothing.  Starts one when idle, or waits for a
         start already in flight (a second viewer, a ring, the Start button).
-        Once started, the session's normal lifecycle applies: it times out
-        after VIDEO_SESSION_TIMEOUT and auto-restarts only while watched.
+        Once started, the normal session lifecycle applies: watched calls survive
+        the watchdog; unattended calls expire after VIDEO_SESSION_TIMEOUT.
 
         Returns True only when this call started the session, so the caller
         knows the call is its own to hang up.

@@ -866,6 +866,8 @@ class TestAutoTimeoutLoop:
         session._video_quality = "compatible"
         session._active = True
         session._starting = False
+        session._inbound = False
+        session._device_rtpc_req_id = 0
         session._timeout_task = None
         session._tcp_task = None
         session._ctpp_task = None
@@ -897,6 +899,67 @@ class TestAutoTimeoutLoop:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         assert task.done()
+
+    @pytest.mark.asyncio
+    async def test_watched_call_survives_watchdog_then_expires_when_viewer_leaves(self):
+        session = self._make_session()
+        session._rtsp_server = MagicMock(client_count=1)
+        session._rtsp_server.stop = AsyncMock()
+        wakes = 0
+
+        async def tick(_):
+            nonlocal wakes
+            wakes += 1
+            if wakes == 2:
+                assert session._active
+                session._rtsp_server.client_count = 0
+
+        with patch("custom_components.comelit_intercom.video_call.asyncio.sleep", side_effect=tick):
+            await session._auto_timeout_loop()
+        assert wakes == 2
+        assert not session._active
+
+    @pytest.mark.asyncio
+    async def test_timeout_task_does_not_cancel_itself_before_notifying(self):
+        called = []
+        session = self._make_session(on_timeout=lambda: called.append(True))
+        with patch("custom_components.comelit_intercom.video_call.VIDEO_SESSION_TIMEOUT", 0):
+            task = asyncio.create_task(session._auto_timeout_loop())
+            session._timeout_task = task
+            await task
+        assert not task.cancelled()
+        assert called == [True]
+        assert session._timeout_task is None
+
+    @pytest.mark.asyncio
+    async def test_unanswered_inbound_call_keeps_its_deadline_even_when_viewed(self):
+        session = self._make_session()
+        session._inbound = True
+        session._rtsp_server = MagicMock(client_count=1)
+        session._rtsp_server.stop = AsyncMock()
+        with patch("custom_components.comelit_intercom.video_call.VIDEO_SESSION_TIMEOUT", 0):
+            await session._auto_timeout_loop()
+        assert not session._active
+
+    @pytest.mark.asyncio
+    async def test_answered_inbound_call_is_retained_while_viewed(self):
+        session = self._make_session()
+        session._inbound = True
+        session._device_rtpc_req_id = 0x1234
+        session._rtsp_server = MagicMock(client_count=1)
+        session._rtsp_server.stop = AsyncMock()
+        wakes = 0
+
+        async def tick(_):
+            nonlocal wakes
+            wakes += 1
+            if wakes == 2:
+                assert session._active
+                session._rtsp_server.client_count = 0
+
+        with patch("custom_components.comelit_intercom.video_call.asyncio.sleep", side_effect=tick):
+            await session._auto_timeout_loop()
+        assert wakes == 2 and not session._active
 
 
 # ---------------------------------------------------------------------------

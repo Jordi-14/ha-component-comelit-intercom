@@ -800,6 +800,8 @@ class VideoCallSession:
         for task_attr in ("_timeout_task", "_tcp_task", "_ctpp_task", "_answer_task"):
             task = getattr(self, task_attr)
             setattr(self, task_attr, None)
+            if task is asyncio.current_task():
+                continue
             if task and not task.done():
                 task.cancel()
                 with contextlib.suppress(BaseException):
@@ -1694,12 +1696,23 @@ class VideoCallSession:
         )
 
     async def _auto_timeout_loop(self) -> None:
-        """Automatically stop the session after VIDEO_SESSION_TIMEOUT."""
+        """Expire unattended calls without tearing down an active viewer."""
         try:
-            await asyncio.sleep(VIDEO_SESSION_TIMEOUT)
-            _LOGGER.info("Video session timed out after %ds", VIDEO_SESSION_TIMEOUT)
-            await self._cleanup()
-            if self._on_timeout:
-                self._on_timeout()
+            while self._active:
+                await asyncio.sleep(VIDEO_SESSION_TIMEOUT)
+                if not self._active:
+                    return
+                if (
+                    (not self._inbound or self._device_rtpc_req_id)
+                    and self._rtsp_server
+                    and self._rtsp_server.client_count > 0
+                ):
+                    _LOGGER.debug("Call watchdog retained a watched active session")
+                    continue
+                _LOGGER.info("Unattended video session timed out after %ds", VIDEO_SESSION_TIMEOUT)
+                await self.stop(reason="timeout")
+                if self._on_timeout:
+                    self._on_timeout()
+                return
         except asyncio.CancelledError:
             pass

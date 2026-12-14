@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0b3
+
+- Retain watched active calls across the 120-second watchdog instead of destroying their media transport.
+- Preserve the unanswered inbound-call deadline and release unattended calls through the normal hangup sequence.
+- Avoid cancelling a timeout task from its own cleanup.
+
 ## 2.0.0b2
 
 - Keep the camera-selector ZERO acknowledgement out of ordinary 6741W manual viewing, following the captured audio sequence.
