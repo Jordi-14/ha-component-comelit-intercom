@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0b1
+
+- Consolidate the maintained intercom core, 6741W media work and verified multi-entrance routing.
+- Add ring-only events, activity/per-caller events, locks, sensors, snapshots, answer station and two-way audio.
+- Preserve existing config entries, device/camera/door identities and privacy preview controls.
+- Add optional shared-panel mode, dedicated users, quality/gain and answer profiles.
+- Correct actuator module/output fields and add matched shared-channel CTP outcomes with no uncertain retry.
+- Require HA 2026.12.2 and Python 3.14; refresh tests, CI, packaging and rollback instructions.
+
 ## 1.4.3
 
 - Publish the tested camera and transport changes on the main branch.

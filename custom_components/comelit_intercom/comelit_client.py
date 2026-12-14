@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import random
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
@@ -71,9 +72,7 @@ def _body_contains_sensitive_payload(body: bytes) -> bool:
     except json.JSONDecodeError:
         return False
 
-    return _json_has_sensitive_key(data) or (
-        isinstance(data, dict) and data.get("message") == "access"
-    )
+    return _json_has_sensitive_key(data) or (isinstance(data, dict) and data.get("message") == "access")
 
 
 def _packet_body(packet: bytes) -> bytes:
@@ -87,9 +86,7 @@ def _packet_body(packet: bytes) -> bytes:
 
 def _packet_contains_sensitive_payload(packet: bytes) -> bool:
     """Return True if a full packet should not be logged raw."""
-    return _bytes_contain_sensitive_marker(packet) or _body_contains_sensitive_payload(
-        _packet_body(packet)
-    )
+    return _bytes_contain_sensitive_marker(packet) or _body_contains_sensitive_payload(_packet_body(packet))
 
 
 def _format_payload_for_debug(payload: bytes, sensitive: bool) -> str:
@@ -157,12 +154,14 @@ class IconaBridgeClient:
         self.open_channels: dict[str, ChannelData] = {}
         # Start with a semi-random request ID to avoid conflicts
         # The device tracks requests by ID, so we need unique values
+        self._tap_token: int | None = None
         self.request_id = 8000 + int(asyncio.get_event_loop().time() * 10) % 1000
 
     async def connect(self) -> None:
         """Connect to the ICONA Bridge"""
         self.logger.info(f"Connecting to {self.host}:{self.port}")
 
+        self.open_channels.clear()
         try:
             # Try asyncio connection with timeout
             self.reader, self.writer = await asyncio.wait_for(
@@ -172,49 +171,35 @@ class IconaBridgeClient:
 
         except TimeoutError as e:
             self.logger.error(f"Connection timeout to {self.host}:{self.port}")
-            raise ConnectionError(
-                f"Connection timeout to {self.host}:{self.port}"
-            ) from e
+            raise ConnectionError(f"Connection timeout to {self.host}:{self.port}") from e
         except OSError as e:
             # Special handling for macOS "No route to host" error
             if hasattr(e, "errno") and e.errno == 65:
-                self.logger.error(
-                    f"Cannot reach {self.host}:{self.port} - macOS errno 65 (No route to host)"
-                )
-                self.logger.error(
-                    "This is a known issue with Python 3.13 on macOS. The device may still be reachable."
-                )
+                self.logger.error(f"Cannot reach {self.host}:{self.port} - macOS errno 65 (No route to host)")
+                self.logger.error("This is a known issue with Python 3.13 on macOS. The device may still be reachable.")
                 # Try subprocess workaround if available
                 if await self._test_nc_connection():
-                    self.logger.warning(
-                        "Device is reachable via nc but not Python socket. This is a Python bug."
-                    )
+                    self.logger.warning("Device is reachable via nc but not Python socket. This is a Python bug.")
                     raise ConnectionError(
                         "Python socket connection failed due to macOS bug. Device is reachable via other methods."
                     ) from e
                 else:
-                    raise ConnectionError(
-                        f"Cannot reach {self.host}:{self.port}"
-                    ) from e
+                    raise ConnectionError(f"Cannot reach {self.host}:{self.port}") from e
             else:
-                self.logger.error(
-                    f"OS Error connecting to {self.host}:{self.port}: {e}"
-                )
+                self.logger.error(f"OS Error connecting to {self.host}:{self.port}: {e}")
                 raise
         except Exception as e:
             self.logger.error(f"Failed to connect to {self.host}:{self.port}: {e}")
             raise
 
     async def _test_nc_connection(self) -> bool:
-        """Test if device is reachable via nc (netcat)"""
+        """Probe reachability without blocking Home Assistant's event loop."""
         try:
-            import subprocess
-
-            result = subprocess.run(
-                ["nc", "-z", "-w", "2", self.host, str(self.port)], capture_output=True
-            )
-            return result.returncode == 0
-        except Exception:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(self.host, self.port), timeout=2.0)
+            writer.close()
+            await asyncio.wait_for(writer.wait_closed(), timeout=2.0)
+            return True
+        except OSError, TimeoutError:
             return False
 
     async def shutdown(self) -> None:
@@ -227,8 +212,8 @@ class IconaBridgeClient:
         if writer:
             writer.close()
             try:
-                await writer.wait_closed()
-            except (OSError, RuntimeError) as err:
+                await asyncio.wait_for(writer.wait_closed(), timeout=5.0)
+            except (OSError, RuntimeError, TimeoutError) as err:
                 self.logger.debug("Error while closing connection: %s", err)
             self.logger.info("Connection closed")
 
@@ -243,9 +228,7 @@ class IconaBridgeClient:
         """
         header = bytearray(8)
         header[0:2] = HEADER_MAGIC
-        header[2:4] = struct.pack(
-            "<H", body_length
-        )  # '<H' = little-endian unsigned short
+        header[2:4] = struct.pack("<H", body_length)  # '<H' = little-endian unsigned short
         header[4:6] = struct.pack("<H", request_id)
         header[6:8] = b"\x00\x00"  # Required padding
         return bytes(header)
@@ -257,9 +240,7 @@ class IconaBridgeClient:
         header = self._create_header(len(json_bytes), request_id)
         return header + json_bytes
 
-    def _create_binary_packet_from_buffers(
-        self, request_id: int, *buffers: bytes
-    ) -> bytes:
+    def _create_binary_packet_from_buffers(self, request_id: int, *buffers: bytes) -> bytes:
         """Create a binary message packet from multiple buffers"""
         body = b"".join(buffers)
         header = self._create_header(len(body), request_id)
@@ -292,12 +273,8 @@ class IconaBridgeClient:
             }.get(channel, 0)
 
             body += struct.pack("<I", channel_type)  # Channel type as 4-byte int
-            body += (
-                channel.encode("ascii") + NULL
-            )  # Channel name as ASCII + null terminator
-            body += struct.pack(
-                "<H", request_id
-            )  # Request ID again (protocol requirement)
+            body += channel.encode("ascii") + NULL  # Channel name as ASCII + null terminator
+            body += struct.pack("<H", request_id)  # Request ID again (protocol requirement)
             body += NULL  # Final null terminator
 
         # Add additional data if provided
@@ -306,9 +283,7 @@ class IconaBridgeClient:
             body += struct.pack("<I", len(add_bytes) + 1)
             body += add_bytes + NULL
 
-        header = self._create_header(
-            len(body), 0
-        )  # Request ID is 0 for command packets
+        header = self._create_header(len(body), 0)  # Request ID is 0 for command packets
         return header + body
 
     async def _write_packet(self, packet: bytes) -> None:
@@ -320,14 +295,12 @@ class IconaBridgeClient:
         self.logger.debug(
             "Writing %s bytes: %s",
             len(packet),
-            _format_payload_for_debug(
-                packet, _packet_contains_sensitive_payload(packet)
-            ),
+            _format_payload_for_debug(packet, _packet_contains_sensitive_payload(packet)),
         )
         writer.write(packet)
         await writer.drain()
 
-    async def _read_response(self) -> dict | None:
+    async def _read_response(self) -> dict[str, Any] | None:
         """Read and parse a response from the socket
 
         The device sends different response types based on the request ID:
@@ -339,13 +312,13 @@ class IconaBridgeClient:
             raise ConnectionError("Not connected to Comelit device")
 
         # Read the 8-byte header first
-        header = await reader.readexactly(HEADER_SIZE)
+        header = await asyncio.wait_for(reader.readexactly(HEADER_SIZE), timeout=10.0)
         body_length = struct.unpack("<H", header[2:4])[0]
         request_id = struct.unpack("<H", header[4:6])[0]
 
         # Read body if present
         if body_length > 0:
-            body = await reader.readexactly(body_length)
+            body = await asyncio.wait_for(reader.readexactly(body_length), timeout=10.0)
             self.logger.debug(
                 "Read %s bytes: %s",
                 len(body),
@@ -397,9 +370,7 @@ class IconaBridgeClient:
 
         return None
 
-    async def _open_channel(
-        self, channel: str, additional_data: str | None = None
-    ) -> ChannelData:
+    async def _open_channel(self, channel: str, additional_data: str | None = None) -> ChannelData:
         """Open a communication channel"""
         if channel in self.open_channels:
             return self.open_channels[channel]
@@ -408,9 +379,7 @@ class IconaBridgeClient:
         channel_data = ChannelData(channel=channel, id=self.request_id, sequence=1)
 
         # Send COMMAND to open channel
-        packet = self._create_command_packet(
-            self.request_id, 1, MessageType.COMMAND, channel, additional_data
-        )
+        packet = self._create_command_packet(self.request_id, 1, MessageType.COMMAND, channel, additional_data)
         await self._write_packet(packet)
 
         # Read response
@@ -418,7 +387,7 @@ class IconaBridgeClient:
         if response and response["type"] == "binary" and response["sequence"] == 2:
             channel_data.sequence = response["sequence"]
             # IMPORTANT: Use the channel ID from the response, not our request ID!
-            if "channel_id" in response and response["channel_id"]:
+            if response.get("channel_id"):
                 channel_data.id = response["channel_id"]
                 self.logger.debug(
                     f"Channel {channel} opened with server ID {response['channel_id']} (our request ID was {self.request_id})"
@@ -431,9 +400,7 @@ class IconaBridgeClient:
     async def _close_channel(self, channel_data: ChannelData) -> bool:
         """Close a communication channel"""
         channel_data.sequence += 1
-        packet = self._create_command_packet(
-            channel_data.id, channel_data.sequence, MessageType.END
-        )
+        packet = self._create_command_packet(channel_data.id, channel_data.sequence, MessageType.END)
         await self._write_packet(packet)
 
         response = await self._read_response()
@@ -451,9 +418,7 @@ class IconaBridgeClient:
         try:
             await self._close_channel(channel_data)
         except Exception as err:
-            self.logger.debug(
-                "Failed to close channel %s: %s", channel_data.channel, err
-            )
+            self.logger.debug("Failed to close channel %s: %s", channel_data.channel, err)
         finally:
             self.open_channels.pop(channel_data.channel, None)
 
@@ -555,9 +520,7 @@ class IconaBridgeClient:
             bytes([0x00, 0x00, 0x00, 0x00]),  # Padding
             bytes([0xFF, 0xFF, 0xFF, 0xFF]),  # All-ones pattern (broadcast/wildcard?)
             self._string_to_buffer(apt_address, True),  # Apartment address again
-            self._string_to_buffer(
-                vip["apt-address"], True
-            ),  # Base address without subaddress
+            self._string_to_buffer(vip["apt-address"], True),  # Base address without subaddress
             NULL,
         ]
         packet = self._create_binary_packet_from_buffers(channel.id, *buffers)
@@ -570,9 +533,160 @@ class IconaBridgeClient:
             await asyncio.wait_for(self._read_response(), timeout=2.0)
             await asyncio.wait_for(self._read_response(), timeout=2.0)
         except TimeoutError:
-            self.logger.warning(
-                "Timeout waiting for CTPP init responses - continuing anyway"
+            self.logger.warning("Timeout waiting for CTPP init responses - continuing anyway")
+
+    def _addr10(self, addr: str) -> bytes:
+        """Encode a VIP address as the 10-byte padded form used by TAP frames."""
+        raw = str(addr).encode("ascii", errors="strict")
+        if len(raw) > 10:
+            raise ValueError(f"VIP address too long: {addr!r}")
+        return raw.ljust(10, b"\x00")[:10]
+
+    def _next_tap_token(self) -> bytes:
+        """Return a monotonically increasing 4-byte token for TAP frames."""
+        if self._tap_token is None:
+            self._tap_token = random.getrandbits(32) & 0xFFFFFFFF
+        else:
+            self._tap_token = (self._tap_token + 1) & 0xFFFFFFFF
+        return struct.pack("<I", self._tap_token)
+
+    def _create_tap_packet(
+        self,
+        channel_id: int,
+        opcode: int,
+        token: bytes,
+        payload: bytes,
+        dst: str,
+        src: str,
+    ) -> bytes:
+        """Create a TAP-framed CTPP packet."""
+        if len(token) != 4:
+            raise ValueError("TAP token must be 4 bytes")
+        payload_len = len(payload)
+        pad = (4 - (payload_len % 4)) % 4
+
+        body = bytearray()
+        body += struct.pack("<H", int(opcode) & 0xFFFF)
+        body += token
+        body += (payload_len & 0x7FF).to_bytes(2, "big")
+        body += payload
+        if pad:
+            body += b"\x00" * pad
+        body += b"\xff\xff\xff\xff"
+        body += self._addr10(dst)
+        body += self._addr10(src)
+
+        return self._create_binary_packet_from_buffers(channel_id, bytes(body))
+
+    async def _open_door_peer_tap(self, vip: dict[str, Any], door_item: dict[str, Any]) -> None:
+        """Open a peer-bound door using the TAP sequence required by 1456S."""
+        vip_base = str(vip["apt-address"])
+        apt_full = f"{vip_base}{vip.get('apt-subaddress', '')}"
+        door_addr = str(door_item["apt-address"])
+        output_index = int(door_item["output-index"])
+        dst_addr = f"{vip_base}{output_index}"
+        door_name = door_item.get("name", "Unknown")
+
+        self.logger.info(
+            "Starting peer/TAP door sequence door=%s apt_full=%s door_addr=%s output_index=%s",
+            door_name,
+            apt_full,
+            door_addr,
+            output_index,
+        )
+
+        opened_channels: list[ChannelData] = []
+        try:
+            ctpp = await self._open_channel(Channel.CTPP, apt_full)
+            opened_channels.append(ctpp)
+
+            for channel_name in (Channel.CSPB, Channel.INFO):
+                try:
+                    opened_channels.append(await self._open_channel(channel_name))
+                except Exception as err:
+                    self.logger.debug(
+                        "Optional channel %s could not be opened for peer/TAP sequence: %s",
+                        channel_name,
+                        err,
+                    )
+
+            reg_cid = random.getrandbits(16) & 0xFFFF
+            reg_payload = (
+                b"\x00\x40" + struct.pack("<H", reg_cid) + self._addr10(apt_full) + struct.pack("<H", 0x0E10) + b"\x00"
             )
+            await self._write_packet(
+                self._create_tap_packet(
+                    ctpp.id,
+                    MessageType.OPEN_DOOR_INIT,
+                    self._next_tap_token(),
+                    reg_payload,
+                    apt_full,
+                    vip_base,
+                )
+            )
+            await asyncio.sleep(0.20)
+
+            op_payload = b"\x00\x2d" + self._addr10(door_addr) + bytes([output_index])
+            token_door = self._next_tap_token()
+            token_init = self._next_tap_token()
+            packets = [
+                self._create_tap_packet(
+                    ctpp.id,
+                    MessageType.OPEN_DOOR,
+                    token_door,
+                    b"",
+                    dst_addr,
+                    door_addr,
+                ),
+                self._create_tap_packet(
+                    ctpp.id,
+                    MessageType.OPEN_DOOR_CONFIRM,
+                    token_door,
+                    b"",
+                    dst_addr,
+                    door_addr,
+                ),
+                self._create_tap_packet(
+                    ctpp.id,
+                    MessageType.OPEN_DOOR_INIT,
+                    token_init,
+                    op_payload,
+                    dst_addr,
+                    door_addr,
+                ),
+                self._create_tap_packet(
+                    ctpp.id,
+                    MessageType.OPEN_DOOR,
+                    token_door,
+                    b"",
+                    dst_addr,
+                    door_addr,
+                ),
+                self._create_tap_packet(
+                    ctpp.id,
+                    MessageType.OPEN_DOOR_CONFIRM,
+                    token_door,
+                    b"",
+                    dst_addr,
+                    door_addr,
+                ),
+            ]
+            for packet in packets:
+                await self._write_packet(packet)
+
+            self.logger.info("Peer/TAP door '%s' open command sent", door_name)
+            await asyncio.sleep(1.0)
+        finally:
+            for channel in reversed(opened_channels):
+                try:
+                    if channel.channel in self.open_channels:
+                        await self._close_channel(channel)
+                except Exception as err:
+                    self.logger.debug(
+                        "Failed to close peer/TAP channel %s cleanly: %s",
+                        channel.channel,
+                        err,
+                    )
 
     async def open_door(self, vip: dict[str, Any], door_item: dict[str, Any]) -> None:
         """Open a specific door
@@ -585,6 +699,19 @@ class IconaBridgeClient:
 
         This redundancy ensures reliability across different firmware versions.
         """
+        actions = vip.get("user-parameters", {}).get("opendoor-actions", [])
+        if isinstance(actions, dict):
+            actions = [actions]
+        peer = any(
+            isinstance(item, dict)
+            and item.get("action") == "peer"
+            and str(item.get("output-index")) == str(door_item.get("output-index"))
+            for item in actions
+        )
+        if peer:
+            await self._open_door_peer_tap(vip, door_item)
+            return
+
         # Initialize control channel if needed
         if Channel.CTPP not in self.open_channels:
             await self._open_door_init(vip)
@@ -595,21 +722,15 @@ class IconaBridgeClient:
         def create_door_message(confirm: bool = False) -> bytes:
             # Two message types: OPEN_DOOR (0x1800) and OPEN_DOOR_CONFIRM (0x1820)
             # Both are required for the door to actually open
-            msg_type = (
-                MessageType.OPEN_DOOR_CONFIRM if confirm else MessageType.OPEN_DOOR
-            )
+            msg_type = MessageType.OPEN_DOOR_CONFIRM if confirm else MessageType.OPEN_DOOR
             buffers = [
                 struct.pack("<H", msg_type),  # Message type
                 bytes([0x5C, 0x8B]),  # Fixed pattern (always present in door messages)
                 bytes([0x2C, 0x74, 0x00, 0x00]),  # Fixed pattern
                 bytes([0xFF, 0xFF, 0xFF, 0xFF]),  # Broadcast/wildcard pattern
                 # Apartment address + output index identifies the specific door/actuator
-                self._string_to_buffer(
-                    f"{vip['apt-address']}{door_item['output-index']}", True
-                ),
-                self._string_to_buffer(
-                    door_item["apt-address"], True
-                ),  # Door's apartment address
+                self._string_to_buffer(f"{vip['apt-address']}{door_item['output-index']}", True),
+                self._string_to_buffer(door_item["apt-address"], True),  # Door's apartment address
                 NULL,
             ]
             return self._create_binary_packet_from_buffers(channel.id, *buffers)
@@ -621,9 +742,7 @@ class IconaBridgeClient:
         # Send door-specific initialization
         # This message has slightly different byte patterns than the channel init
         buffers = [
-            bytes(
-                [0xC0, 0x18, 0x70, 0xAB]
-            ),  # Different from channel init (0x70 vs 0x5c)
+            bytes([0xC0, 0x18, 0x70, 0xAB]),  # Different from channel init (0x70 vs 0x5c)
             bytes([0x29, 0x9F, 0x00, 0x0D]),  # Different pattern
             bytes([0x00, 0x2D]),  # Different value
             self._string_to_buffer(door_item["apt-address"], True),
@@ -632,9 +751,7 @@ class IconaBridgeClient:
             # This identifies which relay/actuator to trigger
             bytes([int(door_item["output-index"]), 0x00, 0x00, 0x00]),
             bytes([0xFF, 0xFF, 0xFF, 0xFF]),  # Broadcast pattern
-            self._string_to_buffer(
-                f"{vip['apt-address']}{door_item['output-index']}", True
-            ),
+            self._string_to_buffer(f"{vip['apt-address']}{door_item['output-index']}", True),
             self._string_to_buffer(door_item["apt-address"], True),
             NULL,
         ]
@@ -647,9 +764,7 @@ class IconaBridgeClient:
             await asyncio.wait_for(self._read_response(), timeout=2.0)
             await asyncio.wait_for(self._read_response(), timeout=2.0)
         except TimeoutError:
-            self.logger.warning(
-                "Timeout waiting for door init responses - continuing anyway"
-            )
+            self.logger.warning("Timeout waiting for door init responses - continuing anyway")
 
         # Send final door command sequence
         # This redundancy improves reliability - some devices need both sequences
@@ -660,9 +775,7 @@ class IconaBridgeClient:
         # and the device may not send acknowledgments
         self.logger.info(f"Door '{door_item.get('name', 'Unknown')}' open command sent")
 
-    async def open_actuator(
-        self, vip: dict[str, Any], actuator_item: dict[str, Any]
-    ) -> None:
+    async def open_actuator(self, vip: dict[str, Any], actuator_item: dict[str, Any]) -> None:
         """Open a specific actuator using the actuator packet flow."""
         if Channel.CTPP not in self.open_channels:
             await self._open_door_init(vip)
@@ -673,7 +786,14 @@ class IconaBridgeClient:
         init_buffers = [
             bytes([0xC0, 0x18, 0x45, 0xBE]),
             bytes([0x8F, 0x5C, 0x00, 0x04]),
-            bytes([0x00, 0x20, 0xFF, 0x01]),
+            bytes(
+                [
+                    0x00,
+                    0x20,
+                    int(actuator_item["module-index"]) if actuator_item.get("module-index") is not None else 255,
+                    output_index,
+                ]
+            ),
             bytes([0xFF, 0xFF, 0xFF, 0xFF]),
             self._string_to_buffer(f"{vip['apt-address']}{output_index}", True),
             self._string_to_buffer(actuator_item["apt-address"], True),
@@ -686,9 +806,7 @@ class IconaBridgeClient:
             await asyncio.wait_for(self._read_response(), timeout=2.0)
             await asyncio.wait_for(self._read_response(), timeout=2.0)
         except TimeoutError:
-            self.logger.warning(
-                "Timeout waiting for actuator init responses - continuing anyway"
-            )
+            self.logger.warning("Timeout waiting for actuator init responses - continuing anyway")
 
         def create_actuator_message(confirm: bool = False) -> bytes:
             first_byte = 0x20 if confirm else 0x00
@@ -705,9 +823,7 @@ class IconaBridgeClient:
         await self._write_packet(create_actuator_message(False))
         await self._write_packet(create_actuator_message(True))
 
-        self.logger.info(
-            "Actuator '%s' open command sent", actuator_item.get("name", "Unknown")
-        )
+        self.logger.info("Actuator '%s' open command sent", actuator_item.get("name", "Unknown"))
 
 
 # High-level convenience functions
@@ -720,9 +836,7 @@ async def list_doors(host: str, token: str) -> list[dict[str, Any]]:
         if auth_code == 200:
             return await client.list_doors()
         else:
-            raise ComelitAuthenticationError(
-                f"Authentication failed with code {auth_code}"
-            )
+            raise ComelitAuthenticationError(f"Authentication failed with code {auth_code}")
     finally:
         await client.shutdown()
 
@@ -734,9 +848,7 @@ async def open_door(host: str, token: str, door_name: str) -> bool:
         await client.connect()
         auth_code = await client.authenticate(token)
         if auth_code != 200:
-            raise ComelitAuthenticationError(
-                f"Authentication failed with code {auth_code}"
-            )
+            raise ComelitAuthenticationError(f"Authentication failed with code {auth_code}")
 
         # Get configuration
         config = await client.get_config("all")
@@ -750,9 +862,7 @@ async def open_door(host: str, token: str, door_name: str) -> bool:
         control = next((d for d in doors if d.get("name") == door_name), None)
         if not control:
             available = [d.get("name", "Unknown") for d in doors]
-            raise ComelitControlNotFoundError(
-                f"Door '{door_name}' not found. Available: {', '.join(available)}"
-            )
+            raise ComelitControlNotFoundError(f"Door '{door_name}' not found. Available: {', '.join(available)}")
 
         if control.get("control-type") == CONTROL_TYPE_ACTUATOR:
             await client.open_actuator(vip, control)

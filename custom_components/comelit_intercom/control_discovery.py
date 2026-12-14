@@ -18,9 +18,7 @@ def extract_controls_from_vip(vip_config: dict[str, Any]) -> list[dict[str, Any]
     controls: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int, int | None]] = set()
 
-    for control in _normalize_opendoor_entries(
-        user_parameters.get("opendoor-address-book", [])
-    ):
+    for control in _normalize_opendoor_entries(user_parameters.get("opendoor-address-book", [])):
         _add_control(controls, seen, control)
 
     for control in _normalize_actuator_entries(
@@ -92,11 +90,7 @@ def _normalize_actuator_entries(
         supplemental = _find_matching_additional_actuator(
             entry,
             apt_address,
-            (
-                supplemental_by_index[index - 1]
-                if index - 1 < len(supplemental_by_index)
-                else None
-            ),
+            (supplemental_by_index[index - 1] if index - 1 < len(supplemental_by_index) else None),
             supplemental_by_address,
         )
         if supplemental is not None:
@@ -132,9 +126,7 @@ def _find_matching_additional_actuator(
     supplemental_by_address: dict[str, list[dict[str, Any]]],
 ) -> dict[str, Any] | None:
     """Select the supplemental actuator entry that belongs to this actuator."""
-    if indexed_entry is not None and _additional_actuator_matches(
-        actuator_entry, apt_address, indexed_entry
-    ):
+    if indexed_entry is not None and _additional_actuator_matches(actuator_entry, apt_address, indexed_entry):
         return indexed_entry
 
     candidates = [
@@ -160,11 +152,7 @@ def _additional_actuator_matches(
     for key in ("output-index", "module-index"):
         actuator_value = _coerce_int(actuator_entry.get(key))
         supplemental_value = _coerce_int(supplemental_entry.get(key))
-        if (
-            actuator_value is not None
-            and supplemental_value is not None
-            and actuator_value != supplemental_value
-        ):
+        if actuator_value is not None and supplemental_value is not None and actuator_value != supplemental_value:
             return False
 
     return True

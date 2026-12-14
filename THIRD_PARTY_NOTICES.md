@@ -1,0 +1,45 @@
+# Third-party notices
+
+The combined integration is distributed under GPL-3.0, continuing the original
+nicolas-fricke/Jordi-14 project. Apache-2.0 and MIT source portions retain their
+original license conditions. See LICENSE and LICENSE-APACHE-2.0 in the component.
+
+The intercom core descends from antoiba86/hass-comelit-intercom-local and
+mnestrud/comelit-man (Apache-2.0), with protocol research from madchicken's
+comelit-client and the community. The beta adapts these pinned sources:
+
+- [Danimal4326/comelit-man](https://github.com/Danimal4326/comelit-man/tree/06fc216aab75d2536448980fc7af1ef7904f05f5): Apache-2.0: call answer/release, registration and HA media integration.
+- [cuchipandy/comelit-cuchicodex](https://github.com/cuchipandy/comelit-cuchicodex/tree/24a29b5): Apache-2.0: MT-6741W media and call handling.
+- [reydecopas/comelit-man](https://github.com/reydecopas/comelit-man/tree/698e57c9fc64b1fd104ee08b2a0714cd0dc9dfe7): Apache-2.0: camera selection and route verification.
+- [superkekko/comelit-man-updated](https://github.com/superkekko/comelit-man-updated/tree/ca6a5bf07e621ca389c1cd86f08847a1da09474e): Apache-2.0: snapshot frame selection.
+- [jfmlima/comelit-vip](https://github.com/jfmlima/comelit-vip/tree/787d1af6699369f6282eccf478240b369a7d68ab): MIT: pure CTP packet codec.
+- [lumor77/ha-component-comelit-intercom](https://github.com/lumor77/ha-component-comelit-intercom/tree/def491986cae94d03ff99265ef7c148d36db76a5): GPL-3.0: retained 1456S TAP compatibility encoder.
+- [frenck/ha-component-comelit-intercom](https://github.com/frenck/ha-component-comelit-intercom/tree/a99e97da47f41e105bd917bf75aac463b50f5f33): GPL-3.0: local brand assets.
+- [NunoFilipeSantos/ha-component-comelit-intercom](https://github.com/NunoFilipeSantos/ha-component-comelit-intercom/tree/1ac7ff6c0e0b7e2e60089582ae535ee2d7230b84): GPL-3.0: ring-only event/shared-panel design adapted to the new core.
+
+The new control matcher was cross-checked against the published CTP behavior
+in ttmx/comelit-vip and zmanuel1234/homebridge-comelit-doorbell, and shared
+registration findings in simllll/hass-comelit-icona. The packet codec in ctp.py
+is adapted from Jorge Lima's MIT implementation; its notice follows.
+
+MIT License
+
+Copyright (c) 2026 Jorge Lima
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

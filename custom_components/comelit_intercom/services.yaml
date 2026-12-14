@@ -1,0 +1,94 @@
+set_microphone_gain:
+  name: Set microphone gain
+  description: Adjust phone-to-entrance microphone amplification without restarting the call.
+  target:
+    entity:
+      integration: comelit_intercom
+      domain: camera
+  fields:
+    gain:
+      name: Amplification
+      required: true
+      selector:
+        select:
+          options:
+            - value: "1"
+              label: "Original (0 dB)"
+            - value: "1.2589254117941673"
+              label: "+2 dB"
+            - value: "1.5848931924611136"
+              label: "+4 dB"
+            - value: "2"
+              label: "+6 dB"
+            - value: "2.51188643150958"
+              label: "+8 dB"
+
+open_entrance:
+  name: Open entrance
+  description: Route the panel selector to a camera and open its door, verifying the live view first.
+  fields:
+    label:
+      name: Entrance label
+      required: true
+      example: "Urbanización"
+      selector:
+        text:
+    stop_after:
+      name: Stop video after opening
+      default: false
+      selector:
+        boolean:
+    relay:
+      name: Relay override
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 15
+          mode: box
+    verify:
+      name: Verify the live view first
+      description: "When off, skip fingerprinting and just advance the relay one step before opening the lock."
+      default: true
+      selector:
+        boolean:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: comelit_intercom
+
+calibrate_camera:
+  name: Calibrate camera
+  description: Store the live view as the route reference for a camera slot.
+  fields:
+    label:
+      name: Entrance label
+      required: true
+      example: "Urbanización"
+      selector:
+        text:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: comelit_intercom
+
+probe_selector:
+  name: Probe camera selector
+  description: "Measure whether one call from rest advances the relay. It never opens a door."
+  fields:
+    cycles:
+      name: Cycles
+      description: Number of stop + settle + one-call attempts to run.
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 6
+          mode: box
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: comelit_intercom

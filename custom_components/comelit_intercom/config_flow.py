@@ -1,4 +1,4 @@
-"""Config flow for the Comelit integration."""
+"""Config flow for Comelit Local integration."""
 
 from __future__ import annotations
 
@@ -6,146 +6,150 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-import voluptuous as vol
+import probatio as vol
 from homeassistant import config_entries
-from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN
-from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResult
-from homeassistant.exceptions import HomeAssistantError
-
-from .comelit_client import IconaBridgeClient
-from .const import CONF_DEVICE_ID, DEFAULT_PORT, DOMAIN
-from .token_extractor import extract_token
-from .video.config import device_config_from_vip
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_TOKEN
 
 if TYPE_CHECKING:
-    from homeassistant.config_entries import ConfigFlowResult
-else:
-    ConfigFlowResult = FlowResult
+    from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
+
+from .auth import authenticate
+from .client import IconaBridgeClient
+from .config_reader import get_device_config
+from .const import (
+    CONF_APT_SUBADDRESS,
+    CONF_CAMERA_LABEL_1,
+    CONF_CAMERA_LABEL_2,
+    CONF_CREATE_USER,
+    CONF_ENABLE_NOTIFICATIONS,
+    CONF_HTTP_PORT,
+    CONF_MICROPHONE_GAIN,
+    CONF_VIDEO_QUALITY,
+    DEFAULT_CAMERA_LABEL_1,
+    DEFAULT_CAMERA_LABEL_2,
+    DEFAULT_HTTP_PORT,
+    DEFAULT_MICROPHONE_GAIN,
+    DEFAULT_PORT,
+    DEFAULT_VIDEO_QUALITY,
+    DOMAIN,
+    MICROPHONE_GAIN_PROFILES,
+    VIDEO_QUALITY_PROFILES,
+)
+from .exceptions import (
+    AuthenticationError,
+)
+from .exceptions import (
+    ConnectionComelitError as ComelitConnectionError,
+)
+from .provisioning import provision_user
+from .token import extract_token
 
 _LOGGER = logging.getLogger(__name__)
 
-PORT_SELECTOR = vol.All(vol.Coerce(int), vol.Range(min=1, max=65535))
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
+        vol.Optional("name", default=""): str,
         vol.Required(CONF_HOST): str,
-        vol.Optional(CONF_PORT, default=DEFAULT_PORT): PORT_SELECTOR,
-        vol.Optional(CONF_TOKEN): str,
+        vol.Optional(CONF_PORT, default=DEFAULT_PORT): int,
+        vol.Optional(CONF_HTTP_PORT, default=DEFAULT_HTTP_PORT): int,
+        vol.Optional(CONF_TOKEN, default=""): str,
+        vol.Optional(CONF_PASSWORD, default="comelit"): str,
+        vol.Optional(CONF_CREATE_USER, default=False): bool,
     }
 )
 
 
-class CannotConnect(HomeAssistantError):
-    """Error to indicate we cannot connect."""
-
-
-class InvalidAuth(HomeAssistantError):
-    """Error to indicate there is invalid auth."""
-
-
-def _device_id(config: dict[str, Any]) -> str:
-    """Build an address-based identity that survives DHCP changes."""
-    vip = config.get("vip")
-    if not isinstance(vip, dict):
-        raise CannotConnect("Device configuration has no VIP apartment address")
-    device_config = device_config_from_vip(vip)
-    if not device_config.apt_address:
-        raise CannotConnect("Device configuration has no VIP apartment address")
-    return f"{device_config.apt_address}:{device_config.apt_subaddress}"
-
-
-async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate credentials and return normalized device information."""
-    del hass
-    host = data[CONF_HOST].strip()
-    port = data.get(CONF_PORT, DEFAULT_PORT)
-    token = data.get(CONF_TOKEN)
-
-    if not token:
-        try:
-            token = await asyncio.wait_for(extract_token(host), timeout=30.0)
-        except TimeoutError:
-            _LOGGER.error("Token extraction timed out for %s", host)
-            token = None
-        except Exception:
-            _LOGGER.warning("Token extraction failed for %s", host, exc_info=True)
-            token = None
-        if not token:
-            raise InvalidAuth("automatic_token_extraction_failed")
-
-    client = IconaBridgeClient(host, port)
-    try:
-        try:
-            await asyncio.wait_for(client.connect(), timeout=10.0)
-        except TimeoutError as err:
-            raise CannotConnect("Connection timed out") from err
-        except (ConnectionError, OSError) as err:
-            raise CannotConnect(str(err)) from err
-
-        auth_code = await asyncio.wait_for(client.authenticate(token), timeout=15.0)
-        if auth_code != 200:
-            raise InvalidAuth(f"Authentication failed with code {auth_code}")
-
-        config = await asyncio.wait_for(client.get_config("all"), timeout=15.0)
-        if not isinstance(config, dict) or not config:
-            raise CannotConnect("Device returned no configuration")
-        return {
-            "title": f"Comelit Intercom ({host})",
-            CONF_HOST: host,
-            CONF_PORT: port,
-            CONF_TOKEN: token,
-            CONF_DEVICE_ID: _device_id(config),
-        }
-    except TimeoutError as err:
-        raise CannotConnect("Device communication timed out") from err
-    except (CannotConnect, InvalidAuth):
-        raise
-    except Exception as err:
-        _LOGGER.exception("Unexpected error validating %s", host)
-        raise CannotConnect(str(err)) from err
-    finally:
-        await client.shutdown()
-
-
-def _error_key(err: Exception) -> str:
-    """Translate validation exceptions to config-flow error keys."""
-    if isinstance(err, InvalidAuth):
-        if str(err) == "automatic_token_extraction_failed":
-            return "auto_token_failed"
-        return "invalid_auth"
-    if isinstance(err, CannotConnect):
-        return "cannot_connect"
-    return "unknown"
-
-
-class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Comelit."""
+class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    """Handle a config flow for Comelit Local."""
 
     VERSION = 2
+    MINOR_VERSION = 2
 
-    async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Connect a new Comelit device."""
+    @staticmethod
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> config_entries.OptionsFlow:
+        """Return the options flow handler."""
+        return ComelitLocalOptionsFlow(config_entry)
+
+    def _existing_device(self, host: str) -> bool:
+        return any(
+            entry.data.get(CONF_HOST) == host or entry.data.get("device_id") == self._validated_device_id
+            for entry in self.hass.config_entries.async_entries(DOMAIN)
+        )
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> config_entries.ConfigFlowResult:
+        """Handle the initial step."""
         errors: dict[str, str] = {}
+
         if user_input is not None:
-            try:
-                info = await validate_input(self.hass, user_input)
-            except Exception as err:  # noqa: BLE001 - mapped to flow errors
-                errors["base"] = _error_key(err)
-                if errors["base"] == "unknown":
-                    _LOGGER.exception("Unexpected config-flow exception")
-            else:
-                await self.async_set_unique_id(info[CONF_DEVICE_ID])
-                self._abort_if_unique_id_configured()
-                if any(
-                    entry.data.get(CONF_DEVICE_ID) == info[CONF_DEVICE_ID]
-                    for entry in self._async_current_entries()
-                ):
+            name = user_input.get("name", "").strip()
+            host = user_input[CONF_HOST]
+            port = user_input.get(CONF_PORT, DEFAULT_PORT)
+            http_port = user_input.get(CONF_HTTP_PORT, DEFAULT_HTTP_PORT)
+            token = user_input.get(CONF_TOKEN, "").strip()
+            password = user_input.get(CONF_PASSWORD, "comelit")
+            title = name if name else f"Comelit {host}"
+
+            # Create a dedicated device user, or reuse an existing token.
+            # Provisioning gives Home Assistant its own ViP identity so it
+            # does not share one with a phone (two listeners on one identity
+            # kick each other off the device).
+            if not token and user_input.get(CONF_CREATE_USER):
+                try:
+                    token = await provision_user(
+                        host,
+                        password,
+                        http_port,
+                        port,
+                        self.hass,
+                        name=title,
+                    )
+                except Exception as err:
+                    _LOGGER.exception(
+                        "User provisioning failed: %s", err
+                    )  # nosemgrep: python-logger-credential-disclosure
+                    errors["base"] = "provisioning_failed"
+            elif not token:
+                try:
+                    token = await extract_token(host, password, http_port, self.hass)
+                except Exception as err:
+                    _LOGGER.exception(
+                        "Token extraction failed: %s", err
+                    )  # nosemgrep: python-logger-credential-disclosure
+                    errors["base"] = "token_extraction_failed"
+
+            if not errors:
+                client = IconaBridgeClient(host, port)
+                try:
+                    await asyncio.wait_for(client.connect(), timeout=10)
+                    await asyncio.wait_for(authenticate(client, token), timeout=10)
+                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
+                    self._validated_device_id = config.apt_address or host
+                except AuthenticationError:
+                    _LOGGER.warning("Authentication failed for %s", host)
+                    errors["base"] = "invalid_auth"
+                except (TimeoutError, ComelitConnectionError, OSError) as err:
+                    _LOGGER.warning("Connection failed for %s: %s", host, err)
+                    errors["base"] = "cannot_connect"
+                finally:
+                    await client.disconnect()
+
+            if not errors:
+                if self._existing_device(host):
                     return self.async_abort(reason="already_configured")
+                await self.async_set_unique_id(self._validated_device_id)
+                self._abort_if_unique_id_configured()
+
                 return self.async_create_entry(
-                    title=info.pop("title"),
-                    data=info,
+                    title=title,
+                    data={
+                        CONF_HOST: host,
+                        CONF_PORT: port,
+                        CONF_TOKEN: token,
+                        CONF_HTTP_PORT: http_port,
+                        "device_id": self._validated_device_id,
+                    },
                 )
 
         return self.async_show_form(
@@ -154,78 +158,259 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
-        """Start reauthentication after a rejected token."""
+    async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> config_entries.ConfigFlowResult:
+        """Handle DHCP discovery of a Comelit device."""
+        host = discovery_info.ip
+        mac = discovery_info.macaddress
+        await self.async_set_unique_id(mac)
+        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        self.context["title_placeholders"] = {"host": host}
+        self._discovered_host = host
+        return await self.async_step_dhcp_confirm()
+
+    async def async_step_dhcp_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        """Confirm DHCP-discovered device and collect credentials."""
+        errors: dict[str, str] = {}
+        host = self._discovered_host
+        port = DEFAULT_PORT
+        http_port = DEFAULT_HTTP_PORT
+
+        if user_input is not None:
+            token = user_input.get(CONF_TOKEN, "").strip()
+            password = user_input.get(CONF_PASSWORD, "comelit")
+
+            if not token:
+                try:
+                    token = await extract_token(host, password, http_port, self.hass)
+                except Exception as err:
+                    _LOGGER.exception(
+                        "Token extraction failed: %s", err
+                    )  # nosemgrep: python-logger-credential-disclosure
+                    errors["base"] = "token_extraction_failed"
+
+            if not errors:
+                client = IconaBridgeClient(host, port)
+                try:
+                    await asyncio.wait_for(client.connect(), timeout=10)
+                    await asyncio.wait_for(authenticate(client, token), timeout=10)
+                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
+                    self._validated_device_id = config.apt_address or host
+                except AuthenticationError:
+                    _LOGGER.warning("Authentication failed for discovered device %s", host)
+                    errors["base"] = "invalid_auth"
+                except (TimeoutError, ComelitConnectionError, OSError) as err:
+                    _LOGGER.warning("Connection failed for discovered device %s: %s", host, err)
+                    errors["base"] = "cannot_connect"
+                finally:
+                    await client.disconnect()
+
+            if not errors:
+                if self._existing_device(host):
+                    return self.async_abort(reason="already_configured")
+                await self.async_set_unique_id(self._validated_device_id)
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(
+                    title=f"Comelit {host}",
+                    data={
+                        CONF_HOST: host,
+                        CONF_PORT: port,
+                        CONF_TOKEN: token,
+                        CONF_HTTP_PORT: http_port,
+                        "device_id": self._validated_device_id,
+                    },
+                )
+
+        return self.async_show_form(
+            step_id="dhcp_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_TOKEN, default=""): str,
+                    vol.Optional(CONF_PASSWORD, default="comelit"): str,
+                }
+            ),
+            description_placeholders={"host": host},
+            errors=errors,
+        )
+
+    async def async_step_reauth(self, entry_data: dict[str, Any]) -> config_entries.ConfigFlowResult:
+        """Initiate reauthentication when the stored token becomes invalid."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Validate and replace an expired token."""
-        entry = self._get_reauth_entry()
+    ) -> config_entries.ConfigFlowResult:
+        """Handle reauthentication — re-enter token or password."""
         errors: dict[str, str] = {}
+        reauth_entry = self._get_reauth_entry()
+        host = reauth_entry.data[CONF_HOST]
+        port = reauth_entry.data.get(CONF_PORT, DEFAULT_PORT)
+        http_port = reauth_entry.data.get(CONF_HTTP_PORT, DEFAULT_HTTP_PORT)
+
         if user_input is not None:
-            candidate = dict(entry.data)
-            candidate[CONF_TOKEN] = user_input.get(CONF_TOKEN, "")
-            try:
-                info = await validate_input(self.hass, candidate)
-            except Exception as err:  # noqa: BLE001 - mapped to flow errors
-                errors["base"] = _error_key(err)
-            else:
-                known_id = entry.data.get(CONF_DEVICE_ID)
-                if known_id and info[CONF_DEVICE_ID] != known_id:
-                    errors["base"] = "wrong_device"
-                else:
-                    title = info.pop("title")
-                    return self.async_update_reload_and_abort(
-                        entry,
-                        title=title,
-                        data_updates=info,
-                        reason="reauth_successful",
-                    )
+            token = user_input.get(CONF_TOKEN, "").strip()
+            password = user_input.get(CONF_PASSWORD, "comelit")
+
+            if not token:
+                try:
+                    token = await extract_token(host, password, http_port, self.hass)
+                except Exception as err:
+                    _LOGGER.exception(
+                        "Token extraction failed during reauth: %s", err
+                    )  # nosemgrep: python-logger-credential-disclosure
+                    errors["base"] = "token_extraction_failed"
+
+            if not errors:
+                client = IconaBridgeClient(host, port)
+                try:
+                    await asyncio.wait_for(client.connect(), timeout=10)
+                    await asyncio.wait_for(authenticate(client, token), timeout=10)
+                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
+                    self._validated_device_id = config.apt_address or host
+                except AuthenticationError:
+                    _LOGGER.warning("Reauth failed for %s", host)
+                    errors["base"] = "invalid_auth"
+                except (TimeoutError, ComelitConnectionError, OSError) as err:
+                    _LOGGER.warning("Connection failed during reauth for %s: %s", host, err)
+                    errors["base"] = "cannot_connect"
+                finally:
+                    await client.disconnect()
+
+            if not errors:
+                return self.async_update_reload_and_abort(
+                    reauth_entry,
+                    data_updates={CONF_TOKEN: token},
+                )
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Optional(CONF_TOKEN): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_TOKEN, default=""): str,
+                    vol.Optional(CONF_PASSWORD, default="comelit"): str,
+                }
+            ),
             errors=errors,
         )
 
-    async def async_step_reconfigure(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Update the network location while preserving device identity."""
-        entry = self._get_reconfigure_entry()
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> config_entries.ConfigFlowResult:
+        """Handle reconfiguration — change host/port/token without delete+re-add."""
         errors: dict[str, str] = {}
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_HOST, default=entry.data[CONF_HOST]): str,
-                vol.Required(
-                    CONF_PORT,
-                    default=entry.data.get(CONF_PORT, DEFAULT_PORT),
-                ): PORT_SELECTOR,
-            }
-        )
+        reconfigure_entry = self._get_reconfigure_entry()
+        current = reconfigure_entry.data
+
         if user_input is not None:
-            candidate = {**entry.data, **user_input}
-            try:
-                info = await validate_input(self.hass, candidate)
-            except Exception as err:  # noqa: BLE001 - mapped to flow errors
-                errors["base"] = _error_key(err)
-            else:
-                known_id = entry.data.get(CONF_DEVICE_ID)
-                if known_id and info[CONF_DEVICE_ID] != known_id:
-                    errors["base"] = "wrong_device"
-                else:
-                    title = info.pop("title")
-                    return self.async_update_reload_and_abort(
-                        entry,
-                        title=title,
-                        data_updates=info,
-                        reason="reconfigure_successful",
-                    )
+            host = user_input[CONF_HOST]
+            port = user_input.get(CONF_PORT, DEFAULT_PORT)
+            http_port = user_input.get(CONF_HTTP_PORT, DEFAULT_HTTP_PORT)
+            token = user_input.get(CONF_TOKEN, "").strip()
+            password = user_input.get(CONF_PASSWORD, "comelit")
+
+            if not token:
+                try:
+                    token = await extract_token(host, password, http_port, self.hass)
+                except Exception as err:
+                    _LOGGER.exception(
+                        "Token extraction failed during reconfigure: %s", err
+                    )  # nosemgrep: python-logger-credential-disclosure
+                    errors["base"] = "token_extraction_failed"
+
+            if not errors:
+                client = IconaBridgeClient(host, port)
+                try:
+                    await asyncio.wait_for(client.connect(), timeout=10)
+                    await asyncio.wait_for(authenticate(client, token), timeout=10)
+                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
+                    self._validated_device_id = config.apt_address or host
+                except AuthenticationError:
+                    _LOGGER.warning("Authentication failed during reconfigure for %s", host)
+                    errors["base"] = "invalid_auth"
+                except (TimeoutError, ComelitConnectionError, OSError) as err:
+                    _LOGGER.warning("Connection failed during reconfigure for %s: %s", host, err)
+                    errors["base"] = "cannot_connect"
+                finally:
+                    await client.disconnect()
+
+            if not errors:
+                stored = current.get("device_id")
+                if stored and stored != self._validated_device_id:
+                    return self.async_abort(reason="another_device")
+                return self.async_update_reload_and_abort(
+                    reconfigure_entry,
+                    data_updates={
+                        CONF_HOST: host,
+                        CONF_PORT: port,
+                        CONF_TOKEN: token,
+                        CONF_HTTP_PORT: http_port,
+                        "device_id": self._validated_device_id,
+                    },
+                )
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=schema,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST, default=current.get(CONF_HOST, "")): str,
+                    vol.Optional(CONF_PORT, default=current.get(CONF_PORT, DEFAULT_PORT)): int,
+                    vol.Optional(CONF_HTTP_PORT, default=current.get(CONF_HTTP_PORT, DEFAULT_HTTP_PORT)): int,
+                    vol.Optional(CONF_TOKEN, default=""): str,
+                    vol.Optional(CONF_PASSWORD, default="comelit"): str,
+                }
+            ),
             errors=errors,
+        )
+
+
+class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
+    """Handle options for Comelit Local (e.g. enable/disable notifications).
+
+    OptionsFlowWithReload reloads the entry itself when options change; an
+    explicit update listener is the deprecated way to do that and HA refuses
+    to allow both.
+    """
+
+    def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
+        self._config_entry = config_entry
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> config_entries.ConfigFlowResult:
+        """Show the options form."""
+        if user_input is not None:
+            return self.async_create_entry(title="", data={**self._config_entry.options, **user_input})
+
+        current = self._config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True)
+        label_1 = self._config_entry.options.get(CONF_CAMERA_LABEL_1) or DEFAULT_CAMERA_LABEL_1
+        label_2 = self._config_entry.options.get(CONF_CAMERA_LABEL_2) or DEFAULT_CAMERA_LABEL_2
+        subaddress = self._config_entry.options.get(CONF_APT_SUBADDRESS) or ""
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_ENABLE_NOTIFICATIONS, default=current): bool,
+                    vol.Required(
+                        CONF_VIDEO_QUALITY,
+                        default=self._config_entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
+                    ): vol.In(VIDEO_QUALITY_PROFILES),
+                    vol.Required(
+                        CONF_MICROPHONE_GAIN,
+                        default=self._config_entry.options.get(CONF_MICROPHONE_GAIN, DEFAULT_MICROPHONE_GAIN),
+                    ): vol.In(MICROPHONE_GAIN_PROFILES),
+                    vol.Optional(CONF_CAMERA_LABEL_1, default=label_1): str,
+                    vol.Optional(CONF_CAMERA_LABEL_2, default=label_2): str,
+                    vol.Optional(CONF_APT_SUBADDRESS, default=str(subaddress)): str,
+                    vol.Required(
+                        "door_strategy", default=self._config_entry.options.get("door_strategy", "auto")
+                    ): vol.In(["auto", "legacy", "standalone", "transaction"]),
+                    vol.Required(
+                        "protocol_profile", default=self._config_entry.options.get("protocol_profile", "6741w")
+                    ): vol.In(["6741w", "6701w"]),
+                    vol.Required("ring_video", default=self._config_entry.options.get("ring_video", False)): bool,
+                    vol.Required(
+                        "shared_panel_mode", default=self._config_entry.options.get("shared_panel_mode", False)
+                    ): bool,
+                    vol.Required(
+                        "multi_entrance", default=self._config_entry.options.get("multi_entrance", False)
+                    ): bool,
+                }
+            ),
         )

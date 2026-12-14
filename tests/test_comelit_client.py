@@ -8,9 +8,7 @@ import types
 import unittest
 from pathlib import Path
 
-MODULE_DIR = (
-    Path(__file__).resolve().parents[1] / "custom_components" / "comelit_intercom"
-)
+MODULE_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "comelit_intercom"
 PACKAGE_ROOT = MODULE_DIR.parent
 TOP_LEVEL_PACKAGE = "custom_components"
 PACKAGE_NAME = "custom_components.comelit_intercom"
@@ -37,9 +35,7 @@ if PACKAGE_NAME not in sys.modules:
     sys.modules[PACKAGE_NAME] = package
 
 _load_module(f"{PACKAGE_NAME}.control_discovery", MODULE_DIR / "control_discovery.py")
-COMELIT_CLIENT = _load_module(
-    f"{PACKAGE_NAME}.comelit_client", MODULE_DIR / "comelit_client.py"
-)
+COMELIT_CLIENT = _load_module(f"{PACKAGE_NAME}.comelit_client", MODULE_DIR / "comelit_client.py")
 
 Channel = COMELIT_CLIENT.Channel
 ChannelData = COMELIT_CLIENT.ChannelData

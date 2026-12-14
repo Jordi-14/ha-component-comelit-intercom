@@ -27,7 +27,7 @@ from custom_components.comelit_intercom.switch import (
 def coordinator() -> MagicMock:
     """Return a coordinator with stable device identity fields."""
     instance = MagicMock()
-    instance.entry.unique_id = "comelit-test"
+    instance.config_entry.unique_id = "comelit-test"
     instance.host = "192.0.2.10"
     return instance
 

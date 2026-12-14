@@ -1,7 +1,7 @@
 {
   "name": "Comelit Intercom",
   "render_readme": true,
-  "homeassistant": "2026.5.0",
+  "homeassistant": "2026.12.2",
   "zip_release": true,
   "filename": "comelit_intercom.zip"
 }

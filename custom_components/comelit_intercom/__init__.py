@@ -1,168 +1,274 @@
-"""The Comelit Intercom integration."""
+"""Comelit Local integration for Home Assistant."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from homeassistant.components.frontend import add_extra_js_url
-from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_PORT, Platform
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import entity_registry as er
+import homeassistant.helpers.config_validation as cv
+import probatio as vol
+from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN, Platform
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+)
 
-from .const import CONF_DEVICE_ID, DEFAULT_PORT, DOMAIN, INTEGRATION_VERSION
-from .coordinator import ComelitDataUpdateCoordinator
-from .entity_migration import door_unique_id_migrations
-from .video.exceptions import AuthenticationError
+from .const import DEFAULT_PORT, DOMAIN, INTEGRATION_VERSION
+from .coordinator import ComelitLocalConfigEntry, ComelitLocalCoordinator
+from .exceptions import (
+    AuthenticationError,
+)
+from .exceptions import (
+    ConnectionComelitError as ComelitConnectionError,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CAMERA,
+    Platform.EVENT,
+    Platform.IMAGE,
+    Platform.LOCK,
+    Platform.SELECT,
+    Platform.SENSOR,
     Platform.NUMBER,
     Platform.SWITCH,
 ]
 
-CARD_URL = "/comelit_intercom/comelit-intercom-card.js"
-CARD_PATH = Path(__file__).parent / "www" / "comelit-intercom-card.js"
-
-OBSOLETE_ENTITY_UNIQUE_ID_SUFFIXES = (
-    "video_start",
-    "video_stop",
-    "call_audio",
-    "doorbell",
-)
-
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
-async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
-    """Register the privacy-aware intercom camera card."""
-    await hass.http.async_register_static_paths(
-        [StaticPathConfig(CARD_URL, str(CARD_PATH), cache_headers=True)]
-    )
-    add_extra_js_url(hass, f"{CARD_URL}?v={INTEGRATION_VERSION}")
-    # Earlier betas stored this resource in Lovelace. The integration now
-    # registers it with the frontend directly, so remove stale stored copies.
-    from homeassistant.components.lovelace.resources import ResourceStorageCollection
+OPEN_ENTRANCE_SCHEMA = vol.Schema(
+    {
+        vol.Required("label"): cv.string,
+        vol.Optional("stop_after", default=False): cv.boolean,
+        vol.Optional("relay"): cv.positive_int,
+        vol.Optional("verify", default=True): cv.boolean,
+        vol.Optional("config_entry_id"): cv.string,
+    }
+)
 
-    lovelace = hass.data.get("lovelace")
-    if lovelace is None:
-        return True
-    resources = (
-        lovelace.resources if hasattr(lovelace, "resources") else lovelace["resources"]
+
+CALIBRATE_CAMERA_SCHEMA = vol.Schema(
+    {
+        vol.Required("label"): cv.string,
+        vol.Optional("config_entry_id"): cv.string,
+    }
+)
+
+
+PROBE_SELECTOR_SCHEMA = vol.Schema(
+    {
+        vol.Optional("cycles", default=3): vol.All(vol.Coerce(int), vol.Range(min=1, max=6)),
+        vol.Optional("config_entry_id"): cv.string,
+    }
+)
+
+
+def _service_target_entries(hass: HomeAssistant, entry_id: str | None) -> list[ComelitLocalConfigEntry]:
+    """Return the loaded Comelit entries a service call should target."""
+    if entry_id:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is None or entry.domain != DOMAIN or getattr(entry, "runtime_data", None) is None:
+            raise HomeAssistantError(f"Unknown or unloaded Comelit entry: {entry_id}")
+        return [entry]
+    targets = [e for e in hass.config_entries.async_entries(DOMAIN) if getattr(e, "runtime_data", None) is not None]
+    if len(targets) > 1:
+        raise HomeAssistantError("Several Comelit entries are loaded — pass config_entry_id")
+    if not targets:
+        raise HomeAssistantError("No loaded Comelit entries found")
+    return targets
+
+
+async def _async_handle_open_entrance(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Route comelit_intercom.open_entrance to the coordinator (v2 chips / automations)."""
+    entry = _service_target_entries(hass, call.data.get("config_entry_id"))[0]
+    try:
+        await entry.runtime_data.async_open_entrance(
+            call.data["label"],
+            stop_after=call.data["stop_after"],
+            relay=call.data.get("relay"),
+            verify=call.data["verify"],
+        )
+    except RuntimeError as err:
+        raise HomeAssistantError(str(err)) from err
+
+
+async def _async_handle_calibrate_camera(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Store the live view as the reference for an entrance camera slot."""
+    entry = _service_target_entries(hass, call.data.get("config_entry_id"))[0]
+    try:
+        await entry.runtime_data.async_calibrate_camera(call.data["label"])
+    except RuntimeError as err:
+        raise HomeAssistantError(str(err)) from err
+
+
+async def _async_handle_probe_selector(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Measure whether one call from rest advances the selector relay."""
+    entry = _service_target_entries(hass, call.data.get("config_entry_id"))[0]
+    try:
+        results = await entry.runtime_data.async_probe_selector(call.data["cycles"])
+    except RuntimeError as err:
+        raise HomeAssistantError(str(err)) from err
+    _LOGGER.info("Selector probe finished: %s", results)
+
+
+_CARD_URL = "/comelit_intercom/comelit-intercom-card.js"
+_CARD_PATH = str(Path(__file__).parent / "www" / "comelit-intercom-card.js")
+
+_DOORBELL_CARD_URL = "/comelit_intercom/comelit-doorbell-card.js"
+_DOORBELL_CARD_PATH = str(Path(__file__).parent / "www" / "comelit-doorbell-card.js")
+
+
+async def _register_static_path(hass: HomeAssistant, url: str, path: str) -> None:
+    """Register a static file path."""
+    from homeassistant.components.http import StaticPathConfig
+
+    await hass.http.async_register_static_paths([StaticPathConfig(url, path, cache_headers=True)])
+
+
+async def _init_resource(hass: HomeAssistant, url: str, version: str) -> None:
+    """Add the card JS to Lovelace resources (GUI mode) or extra JS (YAML mode)."""
+    from homeassistant.components.frontend import add_extra_js_url
+    from homeassistant.components.lovelace.const import LOVELACE_DATA
+    from homeassistant.components.lovelace.resources import (
+        ResourceStorageCollection,
+        ResourceYAMLCollection,
     )
+
+    # LOVELACE_DATA is Lovelace's declared HassKey; the old string lookup with
+    # an attribute/dict fallback predates it.  In YAML mode the collection is
+    # read-only (ResourceYAMLCollection), which is why every mutation below is
+    # guarded by an isinstance check and falls back to add_extra_js_url.
+    resources: ResourceStorageCollection | ResourceYAMLCollection = hass.data[LOVELACE_DATA].resources
     await resources.async_get_info()
+
+    url_versioned = f"{url}?v={version}"
+
+    for item in resources.async_items():
+        if not item.get("url", "").startswith(url):
+            continue
+        if item["url"].endswith(version):
+            return  # already up to date
+        if isinstance(resources, ResourceStorageCollection):
+            await resources.async_update_item(item["id"], {"res_type": "module", "url": url_versioned})
+        else:
+            item["url"] = url_versioned
+        _LOGGER.debug("Updated Lovelace resource to %s", url_versioned)
+        return
+
     if isinstance(resources, ResourceStorageCollection):
-        for item in list(resources.async_items()):
-            if item.get("url", "").startswith(CARD_URL):
-                await resources.async_delete_item(item["id"])
-                _LOGGER.debug("Removed stale stored Comelit card resource")
+        await resources.async_create_item({"res_type": "module", "url": url_versioned})
+        _LOGGER.debug("Added Lovelace resource: %s", url_versioned)
+    else:
+        add_extra_js_url(hass, url_versioned)
+        _LOGGER.debug("Added extra JS module: %s", url_versioned)
+
+
+async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
+    """Register the Lovelace card static files and add them to resources."""
+    version = INTEGRATION_VERSION
+    for url, path in (
+        (_CARD_URL, _CARD_PATH),
+        (_DOORBELL_CARD_URL, _DOORBELL_CARD_PATH),
+    ):
+        await _register_static_path(hass, url, path)
+        await _init_resource(hass, url, str(version))
+        _LOGGER.info("Comelit card registered at %s", url)
+    hass.services.async_register(
+        DOMAIN,
+        "open_entrance",
+        partial(_async_handle_open_entrance, hass),
+        schema=OPEN_ENTRANCE_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "calibrate_camera",
+        partial(_async_handle_calibrate_camera, hass),
+        schema=CALIBRATE_CAMERA_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "probe_selector",
+        partial(_async_handle_probe_selector, hass),
+        schema=PROBE_SELECTOR_SCHEMA,
+    )
     return True
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Comelit from a config entry."""
-    coordinator = ComelitDataUpdateCoordinator(hass, entry)
+async def async_setup_entry(hass: HomeAssistant, entry: ComelitLocalConfigEntry) -> bool:
+    """Set up Comelit Local from a config entry."""
+    coordinator = ComelitLocalCoordinator(
+        hass,
+        entry,
+        host=entry.data[CONF_HOST],
+        port=entry.data.get(CONF_PORT, DEFAULT_PORT),
+        token=entry.data[CONF_TOKEN],
+    )
 
     try:
-        await coordinator.async_setup_video()
+        await coordinator.async_setup()
     except AuthenticationError as err:
-        raise ConfigEntryAuthFailed("Authentication failed") from err
+        with contextlib.suppress(Exception):
+            await coordinator.async_shutdown()
+        raise ConfigEntryAuthFailed(f"Authentication failed for Comelit device: {err}") from err
+    except (TimeoutError, ComelitConnectionError, OSError) as err:
+        with contextlib.suppress(Exception):
+            await coordinator.async_shutdown()
+        raise ConfigEntryNotReady(f"Failed to connect to Comelit device: {err}") from err
     except Exception as err:
-        raise ConfigEntryNotReady("Failed to connect to Comelit device") from err
-
-    if (
-        CONF_DEVICE_ID not in entry.data
-        and coordinator.device_config
-        and coordinator.device_config.apt_address
-    ):
-        device_id = (
-            f"{coordinator.device_config.apt_address}:"
-            f"{coordinator.device_config.apt_subaddress}"
-        )
-        hass.config_entries.async_update_entry(
-            entry,
-            data={**entry.data, CONF_DEVICE_ID: device_id},
-        )
+        with contextlib.suppress(Exception):
+            await coordinator.async_shutdown()
+        raise ConfigEntryNotReady(f"Unexpected error setting up Comelit device: {err}") from err
 
     entry.runtime_data = coordinator
-    _remove_obsolete_intercom_entities(hass, entry, coordinator.host)
-    _migrate_beta_door_entity_unique_ids(hass, entry, coordinator)
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
-        await coordinator.async_shutdown_video()
-        entry.runtime_data = None
+        await coordinator.async_shutdown()
         raise
 
+    # No update listener here: the options flow subclasses
+    # OptionsFlowWithReload, which schedules the reload itself.  Registering
+    # both is rejected by Home Assistant.
+
     return True
 
 
-async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Add explicit defaults without changing legacy entry/entity identities."""
-    if entry.version < 2:
-        hass.config_entries.async_update_entry(
-            entry,
-            data={**entry.data, CONF_PORT: entry.data.get(CONF_PORT, DEFAULT_PORT)},
-            version=2,
-        )
-    return True
-
-
-def _remove_obsolete_intercom_entities(
-    hass: HomeAssistant, entry: ConfigEntry, host: str
-) -> None:
-    """Remove retired call controls while preserving camera and door buttons."""
-    registry = er.async_get(hass)
-    entry_unique_id = entry.unique_id or host
-    obsolete_unique_ids = {
-        f"{entry_unique_id}_{suffix}" for suffix in OBSOLETE_ENTITY_UNIQUE_ID_SUFFIXES
-    }
-    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if entity.platform == DOMAIN and entity.unique_id in obsolete_unique_ids:
-            registry.async_remove(entity.entity_id)
-
-
-def _migrate_beta_door_entity_unique_ids(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    coordinator: ComelitDataUpdateCoordinator,
-) -> None:
-    """Restore stable door IDs used before the short-lived v1.3 beta format."""
-    if not coordinator.device_config:
-        return
-    registry = er.async_get(hass)
-    entities = {
-        entity.unique_id: entity
-        for entity in er.async_entries_for_config_entry(registry, entry.entry_id)
-        if entity.platform == DOMAIN
-    }
-    entry_unique_id = entry.unique_id or coordinator.host
-    for beta_id, stable_id in door_unique_id_migrations(
-        entry_unique_id, coordinator.device_config.doors
-    ).items():
-        if beta_id not in entities:
-            continue
-        beta_entity = entities[beta_id]
-        if stable_id in entities:
-            registry.async_remove(beta_entity.entity_id)
-            continue
-        registry.async_update_entity(beta_entity.entity_id, new_unique_id=stable_id)
-
-
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: ComelitLocalConfigEntry) -> bool:
     """Unload a config entry."""
-    if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        coordinator: ComelitDataUpdateCoordinator = entry.runtime_data
-        await coordinator.async_shutdown_video()
-        entry.runtime_data = None
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unload_ok:
+        await entry.runtime_data.async_shutdown()
+    return unload_ok
 
-    return bool(unload_ok)
+
+async def async_remove_entry(hass: HomeAssistant, entry: ComelitLocalConfigEntry) -> None:
+    """Clean up when a config entry is fully removed.
+
+    The device-side push registration (DEVICE_TOKEN) has no unregistration
+    protocol, so device-side cleanup is not possible. This hook exists to
+    satisfy HA's resource-lifecycle expectations and to allow future cleanup
+    if the protocol is extended.
+    """
+    _LOGGER.info("Comelit Intercom entry removed: %s (%s)", entry.title, entry.entry_id)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ComelitLocalConfigEntry) -> bool:
+    """Keep the existing identity and credentials when upgrading camera releases."""
+    if entry.version > 2:
+        return False
+    options = dict(entry.options)
+    options.setdefault("door_strategy", "legacy")
+    options.setdefault("ring_video", False)
+    options.setdefault("shared_panel_mode", False)
+    hass.config_entries.async_update_entry(entry, version=2, minor_version=2, options=options)
+    return True

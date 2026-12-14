@@ -1,71 +1,214 @@
 {
-  "config": {
-    "step": {
-      "user": {
-        "title": "Connect to Comelit Intercom",
-        "data": {
-          "host": "IP Address",
-          "port": "Port",
-          "token": "Token (optional)"
-        },
-        "description": "Enter the IP address of your Comelit intercom device. Token is optional - if not provided, it will be extracted automatically using the default 'comelit' password.",
-        "data_description": {
-          "token": "Leave empty to automatically extract using default password"
-        }
+  "entity": {
+    "button": {
+      "door": {
+        "name": "Door"
       },
-      "reauth_confirm": {
-        "title": "Reconnect to Comelit Intercom",
-        "description": "Enter a replacement token, or leave it empty to try automatic extraction.",
-        "data": {
-          "token": "Token (optional)"
-        }
+      "video_start": {
+        "name": "Start Video Feed"
       },
-      "reconfigure": {
-        "title": "Update Comelit network settings",
-        "description": "Enter the current IP address and protocol port for this device.",
-        "data": {
-          "host": "IP Address",
-          "port": "Port"
+      "video_stop": {
+        "name": "Stop Video Feed"
+      },
+      "answer_doorbell": {
+        "name": "Answer Doorbell"
+      },
+      "switch_camera": {
+        "name": "Switch Camera/Door"
+      }
+    },
+    "camera": {
+      "intercom_camera": {
+        "name": "Live Feed"
+      }
+    },
+    "image": {
+      "last_ring_image": {
+        "name": "Last Ring Snapshot"
+      }
+    },
+    "event": {
+      "doorbell": {
+        "name": "Doorbell"
+      },
+      "activity": {
+        "name": "Intercom activity"
+      }
+    },
+    "binary_sensor": {
+      "connectivity": {
+        "name": "Connectivity"
+      },
+      "ringing": {
+        "name": "Ringing"
+      }
+    },
+    "lock": {
+      "door": {
+        "name": "Door"
+      }
+    },
+    "sensor": {
+      "last_ring": {
+        "name": "Last ring"
+      },
+      "ring_count": {
+        "name": "Ring count"
+      },
+      "control_result": {
+        "name": "Control result",
+        "state": {
+          "accepted": "Accepted",
+          "refused": "Refused",
+          "uncertain": "Uncertain"
         }
       }
     },
-    "error": {
-      "cannot_connect": "Failed to connect to the device",
-      "invalid_auth": "Invalid authentication token",
-      "auto_token_failed": "Failed to extract token automatically. Please check that the device is accessible and using the default 'comelit' password, or enter your token manually.",
-      "wrong_device": "The address belongs to a different Comelit device",
-      "unknown": "Unexpected error"
+    "select": {
+      "camera_selector": {
+        "name": "Entrance Camera"
+      }
     },
-    "abort": {
-      "already_configured": "Device is already configured",
-      "reauth_successful": "Authentication updated successfully",
-      "reconfigure_successful": "Network settings updated successfully"
-    }
-  },
-  "exceptions": {
-    "video_media_not_received": {
-      "message": "The intercom accepted the call but did not send video. Try again and check the Comelit device is not in use by another client."
-    },
-    "video_call_failed": {
-      "message": "The intercom video session could not be started."
-    },
-    "video_rtpc_not_received": {
-      "message": "The intercom did not open its media channel."
-    },
-    "door_open_failed": {
-      "message": "The {door} control could not be activated."
-    }
-  },
-  "entity": {
     "switch": {
       "automatic_still_previews": {
         "name": "Automatic still previews"
+      },
+      "shared_panel_mode": {
+        "name": "Shared panel mode"
+      },
+      "ring_video": {
+        "name": "Video on ring"
       }
     },
     "number": {
       "still_preview_interval": {
         "name": "Still preview interval"
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Comelit Intercom Options",
+        "data": {
+          "enable_notifications": "Enable doorbell notifications",
+          "video_quality": "Video quality",
+          "microphone_gain": "Microphone amplification (phone to entrance)",
+          "door_strategy": "Door control method",
+          "ring_video": "Start passive video when ringing",
+          "shared_panel_mode": "Shared panel mode",
+          "multi_entrance": "Enable camera/door selector controls",
+          "protocol_profile": "Answer protocol profile"
+        },
+        "data_description": {
+          "enable_notifications": "Receive doorbell ring and missed call events from the intercom",
+          "video_quality": "Compatible preserves existing resolutions. Maximum requests 1024x608 at 25 fps (reported by the Comelit app for MT-6741W); actual output depends on panel/firmware. Return to Compatible if video stops.",
+          "microphone_gain": "Boost only the microphone sent to the entrance. Original preserves the signal; +6 dB doubles its amplitude. Reduce the gain if speech distorts.",
+          "door_strategy": "Use transaction for matched panel outcomes, legacy for the dedicated compatibility connection.",
+          "protocol_profile": "6741W uses the captured short answer; 6701W uses its padded SETUP_ACK."
+        }
+      }
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "Comelit Intercom",
+        "description": "Connect to your Comelit 6701W intercom locally.",
+        "data": {
+          "name": "Name",
+          "host": "Host",
+          "port": "ICONA Bridge port",
+          "http_port": "HTTP port",
+          "token": "Authentication token (32-char hex)",
+          "password": "Device password (to auto-extract token)",
+          "create_dedicated_user": "Create a dedicated user on the device"
+        },
+        "data_description": {
+          "name": "Friendly name for this intercom (leave empty to use the host IP)",
+          "host": "IP address of your Comelit device",
+          "port": "TCP port for ICONA Bridge protocol (default: 64100)",
+          "http_port": "HTTP port for device web interface (default: 8080)",
+          "token": "Leave empty to auto-extract from device using password",
+          "password": "Only needed if token is not provided",
+          "create_dedicated_user": "Creates a new app user on the intercom and mints its own token, so Home Assistant does not share an identity with a phone. Leave off to reuse a token from the device backup."
+        }
+      },
+      "dhcp_confirm": {
+        "title": "Comelit device found",
+        "description": "A Comelit device was discovered at {host}. Enter credentials to complete setup.",
+        "data": {
+          "token": "Authentication token (32-char hex)",
+          "password": "Device password (to auto-extract token)"
+        },
+        "data_description": {
+          "token": "Leave empty to auto-extract using the device password",
+          "password": "Only needed if token is not provided"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate Comelit Intercom",
+        "description": "Authentication failed. Enter a new token or password to reconnect.",
+        "data": {
+          "token": "Authentication token (32-char hex)",
+          "password": "Device password (to auto-extract token)"
+        },
+        "data_description": {
+          "token": "Leave empty to auto-extract from device using password",
+          "password": "Only needed if token is not provided"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Comelit Intercom",
+        "data": {
+          "host": "Host",
+          "port": "ICONA Bridge port",
+          "http_port": "HTTP port",
+          "token": "Authentication token (32-char hex)",
+          "password": "Device password (to auto-extract token)"
+        },
+        "data_description": {
+          "host": "IP address of your Comelit device",
+          "port": "TCP port for ICONA Bridge protocol (default: 64100)",
+          "http_port": "HTTP port for device web interface (default: 8080)",
+          "token": "Leave empty to auto-extract from device using password",
+          "password": "Only needed if token is not provided"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect to the device",
+      "invalid_auth": "Authentication failed — check token or password",
+      "token_extraction_failed": "Could not extract token from device backup",
+      "unknown": "Unexpected error",
+      "provisioning_failed": "Could not create a dedicated user on the device. Check the web password, or free a user slot in the device web interface."
+    },
+    "abort": {
+      "already_configured": "Device is already configured",
+      "another_device": "This IP address belongs to a different device that is already configured."
+    }
+  },
+  "exceptions": {
+    "door_open_failed": {
+      "message": "Failed to open door {door}"
+    },
+    "video_call_failed": {
+      "message": "Failed to start video call"
+    },
+    "video_rtpc_not_received": {
+      "message": "Video channel not established — device did not respond"
+    },
+    "video_session_refused": {
+      "message": "The intercom refused this session (code {code}). Another manual view may already be active."
+    },
+    "video_no_media": {
+      "message": "The intercom is not sending video or audio. Close other manual views and try again."
+    }
+  },
+  "issues": {
+    "auth_failed": {
+      "title": "Authentication failed",
+      "description": "Comelit Intercom cannot connect to {name} — the token is invalid or expired. Go to Settings → Integrations → Comelit Intercom and choose Re-authenticate."
     }
   }
 }

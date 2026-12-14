@@ -1,74 +1,116 @@
-# Beta Testing
+# Test Comelit Intercom 2.0.0b1
 
-Beta releases are intended for deliberate testing of the camera and dashboard
-behavior before a stable release.
+Requires **Home Assistant 2026.12.2+**. Test one group at a time and record the
+physical result separately from protocol acceptance. Automated tests use fake
+panels; this beta has not been installed or physically tested on your HA.
 
-## Install a beta
+## Install and retain a rollback
 
-Every prerelease includes a HACS-compatible `comelit_intercom.zip` asset.
+1. Make a full HA backup in **Settings → System → Backups**.
+2. Save the current `config/custom_components/comelit_intercom` folder outside
+   `custom_components` so it cannot load as a duplicate integration.
+3. Extract the built `dist/comelit_intercom.zip` into a fresh
+   `config/custom_components/comelit_intercom` directory. Its `manifest.json`
+   belongs directly inside that directory. Replace the whole old folder.
+   For a GitHub branch ZIP, copy only `custom_components/comelit_intercom`.
+4. Restart HA, then hard-refresh browsers. Keep the existing config entry;
+   deleting/re-adding it defeats the upgrade test. Confirm existing camera,
+   door buttons and preview settings retain their entity IDs.
+5. Check the HA log for setup errors. New Stop/Start/Answer controls and sensors
+   appear on the device page. Enable any controls that an earlier installation
+   had disabled in the entity registry.
 
-### Through the Marketplace / HACS
+The branch does not alter `main` or your running HA by itself. A branch ZIP or
+local integration ZIP can be installed manually. Marketplace/HACS version
+selection needs a published GitHub prerelease; branch creation alone does not
+publish one.
 
-On HA 2026.11+, open **Settings > Devices & services > Marketplace** and find
-the Comelit repository. Enable its disabled **Pre-release** switch entity,
-then turn the switch on. Open Comelit in **Settings > Marketplace** and use
-**Install another version** to choose the intended beta.
+## Test sequence
 
-On older HA versions, open the repository in HACS, enable beta updates and
-redownload the desired version. Restart Home Assistant and confirm the loaded
-version before testing. Turn prerelease updates off after testing to receive
-stable updates. Use a full backup for rollback. See the
-[Marketplace documentation](https://www.home-assistant.io/integrations/marketplace/).
+| Test | Procedure and expected result |
+|---|---|
+| Existing controls | Keep migrated `legacy` mode. With someone observing, press each door/actuator button once, then twice more. Verify the correct physical control and consecutive operation. |
+| CTP transactions | Choose `transaction` in Configure. Repeat each control. **Control result** shows target, module, output, dispatched, cause and detail. Only a matched RELEASE confirms acceptance/refusal. ACK-only or missing actuator completion remains uncertain. |
+| During a call | Test release during a ring and while viewing. Confirm the right door, no duplicate strike, continuing ring notifications and phone-app operation afterward. `auto` and `standalone` offer the compatibility alternatives. |
+| Video lifecycle | Open/close/reopen, then close immediately during startup. Test two viewers: closing one must keep the other running; closing the last should release the call after its grace period. |
+| Privacy previews | Test previews disabled, a positive interval, and interval 0. Hidden/removed cards and hidden tabs must cancel scheduled work. Turning previews off preserves the previous still. |
+| Ring events | Ring physically: Doorbell, Ringing, Last ring and Ring count update. Door releases must not chime the ring-only Doorbell entity. Other reports use Intercom activity. |
+| Ring snapshots | Enable **Video on ring**. Other receivers keep ringing until Answer. Check the last-ring image after the initial sampling window. Answer elsewhere, then ring again; repeat after an hour idle to test renewal. |
+| Speech | Use HTTPS and grant microphone access. Answer a ring with the card below; verify intelligible sound in both directions. Test mute/unmute, door release, hang-up, a manual view, and conversation across renewal. Packet counters alone do not prove audible audio. |
+| Shared panel | Enable Shared panel mode. Idle image polling should use cache outside the two-minute post-ring window; automatic ring video is suppressed. HA WebRTC works; non-owned HomeKit/HLS requests get no stream. Confirm the panel becomes free and other receivers operate. Existing sessions finish under their ownership rules. |
+| Reconnect | Disable/re-enable the integration or recover from a normal network interruption, then press a control. Recovery happens before dispatch; an uncertain write must not trigger a retry. |
 
-### Manually
+When a result is uncertain, observe the latch before another manual press.
+Compatibility modes report uncertainty after successful writes too, because
+they have no matched completion. Panel acceptance does not prove mechanical
+position; lock entities therefore report unknown physical state.
 
-1. Download `comelit_intercom.zip` from the selected
-   [GitHub prerelease](https://github.com/Jordi-14/ha-component-comelit-intercom/releases).
-2. Create a full Home Assistant backup.
-3. Replace the contents of `custom_components/comelit_intercom` with the files
-   from the ZIP.
-4. Restart Home Assistant and confirm the loaded version.
+Choose the **6741W** protocol profile for its captured answer format; use
+**6701W** for the longer SETUP_ACK. Configure also exposes quality and microphone
+gain. The 6741W path retains its documented 20-second interval after a manual
+audio call. Requested resolution can differ from measured received resolution.
+See [device findings](MT6741W.md).
 
-Do not mix files from different releases.
+Use your actual entity IDs in these cards:
 
-## Test checklist
+```yaml
+type: custom:comelit-intercom-card
+camera_entity: camera.YOUR_EXISTING_CAMERA
+preview_switch: switch.YOUR_AUTOMATIC_STILL_PREVIEWS
+preview_interval: number.YOUR_STILL_PREVIEW_INTERVAL
+```
 
-- The integration exposes one `Live feed` camera plus the original per-door
-  opening buttons.
-- The old custom intercom card and its Lovelace resource are removed.
-- Earlier event, audio, and manual Start/Stop entities are removed from the
-  integration's entity registry on startup; existing door entities and their
-  entity IDs remain unchanged.
-- A built-in picture entity card with `camera_view: auto` shows a current still
-  without leaving a video session active.
-- Repeated still requests within 15 seconds reuse the cached JPEG.
-- Clicking the camera opens low-latency live video without any separate
-  Start/Stop controls.
-- After closing one live view and allowing a dashboard still to refresh,
-  clicking the camera again replaces the still with live video rather than
-  remaining on the cached poster.
-- Closing a WebRTC viewer releases the panel automatically; HLS fallback is
-  released by its safety timeout.
-- Open the camera in two browsers, close one, and verify the other keeps playing.
-- Ring the doorbell while the camera is idle and while it is playing; the ring
-  must not start, stop, restart, or answer the video session.
-- Test both a browser and the Home Assistant Companion app.
-- Verify every configured door still opens from its existing button entity.
-- Opening the Comelit app during an HA live view releases or interrupts the HA
-  stream without leaving a stuck video session.
+```yaml
+type: custom:comelit-doorbell-card
+doorbell_entity: event.YOUR_DOORBELL
+camera_entity: camera.YOUR_EXISTING_CAMERA
+answer_entity: button.YOUR_ANSWER_DOORBELL
+stop_entity: button.YOUR_STOP_VIDEO_FEED
+door_entity: button.YOUR_DOOR_BUTTON
+```
 
-Keep the entrance visible and the official Comelit app available while testing
-session takeover behavior.
+Browser microphone capture requires HTTPS. Test the answer-station path before
+HA's native camera microphone; panel audio still needs Answer negotiation.
 
-## Report a beta problem
+Event entity state is a timestamp, not `ring`. Example automation:
 
-Include the beta version, Home Assistant version, Comelit model and firmware,
-whether testing in a browser or Companion app, and the expected and observed
-behavior. Review logs and diagnostics before publishing them; do not share
-tokens, local IP addresses, backups, databases, or packet captures publicly.
+```yaml
+triggers:
+  - trigger: state
+    entity_id: event.YOUR_DOORBELL
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state is not none and
+         trigger.to_state.attributes.get('event_type') == 'ring' }}
+actions:
+  - action: notify.mobile_app_YOUR_PHONE
+    data:
+      message: Someone rang the doorbell
+```
 
-## Roll back
+## Optional identity and multi-entrance tests
 
-Restore the full Home Assistant backup created before testing. This restores
-both the integration files and config-entry state. On older HACS installations,
-reinstalling a previous version alone does not reverse config-entry migrations.
+Dedicated-user provisioning is available in new setup and changes the device
+user table; it needs the web password and a free slot. Keep your existing entry
+for the first upgrade test. Test provisioning, reauthentication and Reconfigure
+separately afterward.
+
+Enable multi-entrance only for a panel with a camera/door selector. Two
+independent actuator/door buttons do not imply that topology. Configure labels,
+physically identify each live view, and call `comelit_intercom.calibrate_camera`
+with its exact label. Test in different light, then call
+`comelit_intercom.open_entrance` with `verify: true`. Ambiguous routes must not
+be treated as proof. `verify: false` is explicitly unverified direct routing
+for supervised experiments. `probe_selector` changes camera selection without
+issuing a door strike.
+
+## Diagnostics and rollback
+
+Download diagnostics while the problem is occurring; retain the HA log time,
+profile, control result, media counters and your physical observation.
+
+To roll back, restore the saved component folder, restart HA and hard-refresh
+browsers. Existing unique IDs are retained. If the config entry or frontend
+state still prevents rollback, restore the full HA backup from before the beta.
+Keep that backup until physical testing is complete.

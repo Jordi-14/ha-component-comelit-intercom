@@ -6,12 +6,7 @@ import importlib.util
 import unittest
 from pathlib import Path
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "custom_components"
-    / "comelit_intercom"
-    / "control_discovery.py"
-)
+MODULE_PATH = Path(__file__).resolve().parents[1] / "custom_components" / "comelit_intercom" / "control_discovery.py"
 SPEC = importlib.util.spec_from_file_location("control_discovery", MODULE_PATH)
 assert SPEC is not None
 assert SPEC.loader is not None
