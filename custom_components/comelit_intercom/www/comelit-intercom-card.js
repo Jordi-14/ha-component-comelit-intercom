@@ -340,6 +340,7 @@ class ComelitIntercomCard extends HTMLElement {
     } finally {
       if (this._liveCardPromise === liveCardPromise) {
         this._liveCardPromise = null;
+        if (generation !== this._policyGeneration && this._isVisible()) this._applyPolicy();
       }
     }
   }

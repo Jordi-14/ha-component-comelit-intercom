@@ -9,11 +9,14 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "assist_pipeline",
     "assist_satellite",
     "ffmpeg",
     "http",
     "lovelace",
-    "stream"
+    "media_source",
+    "stream",
+    "tts"
   ],
   "dhcp": [
     {
@@ -30,5 +33,5 @@
   "requirements": [
     "av>=12.0.0"
   ],
-  "version": "2.0.0b7"
+  "version": "2.0.0b8"
 }

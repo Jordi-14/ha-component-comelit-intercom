@@ -540,3 +540,17 @@ def config_device_metadata():
         return_value=DeviceConfig(),
     ):
         yield
+
+
+@pytest.mark.parametrize("sensor", [None, "binary_sensor.replacement_ring"])
+async def test_optional_external_ring_sensor_can_be_cleared_or_replaced(sensor):
+    from custom_components.comelit_intercom.config_flow import ComelitLocalOptionsFlow
+
+    entry = MagicMock(options={"incoming_call_sensor": "binary_sensor.old_ring", "ring_video": False})
+    flow = ComelitLocalOptionsFlow(entry)
+    submitted = {"enable_notifications": True}
+    if sensor:
+        submitted["incoming_call_sensor"] = sensor
+    result = await flow.async_step_init(submitted)
+    assert result["data"].get("incoming_call_sensor") == sensor
+    assert result["data"]["ring_video"] is False

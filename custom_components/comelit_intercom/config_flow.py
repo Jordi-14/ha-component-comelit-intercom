@@ -377,7 +377,10 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> config_entries.ConfigFlowResult:
         """Show the options form."""
         if user_input is not None:
-            return self.async_create_entry(title="", data={**self._config_entry.options, **user_input})
+            options = {**self._config_entry.options, **user_input}
+            if not user_input.get("incoming_call_sensor"):
+                options.pop("incoming_call_sensor", None)
+            return self.async_create_entry(title="", data=options)
 
         current = self._config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True)
         label_1 = self._config_entry.options.get(CONF_CAMERA_LABEL_1) or DEFAULT_CAMERA_LABEL_1

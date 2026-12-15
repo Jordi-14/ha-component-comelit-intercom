@@ -59,3 +59,17 @@ test('late live-card creation cannot mount a camera after the card disconnects',
   created.resolve({remove(){}});await pending;
   assert.equal(s.card._liveCard,null);assert.equal(s.node('live-slot').children.length,0);assert.equal(s.timers.size,0);
 });
+
+test('hide then show while live helpers load recovers without waiting for another HA update',async()=>{
+  const loading=deferred();let count=0;
+  const s=setup({helpers:()=>loading.promise});
+  s.states['number.comelit_intercom_still_preview_interval'].state='0';s.card.hass={states:s.states};
+  const first=s.card._liveCardPromise;
+  s.intersect(false);s.intersect(true);
+  loading.resolve({createCardElement:async()=>({remove(){},ordinal:++count})});
+  await first;
+  if(s.card._liveCardPromise) await s.card._liveCardPromise;
+  assert.ok(s.card._liveCard);
+  assert.equal(s.node('live-slot').children.length,1);
+  assert.equal(count,1);
+});

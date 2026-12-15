@@ -1,4 +1,4 @@
-# Test Comelit Intercom 2.0.0b7
+# Test Comelit Intercom 2.0.0b8
 
 Requires **Home Assistant 2026.12.2+**. Test one group at a time and record the
 physical result separately from protocol acceptance. Automated tests use fake
