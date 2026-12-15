@@ -244,6 +244,9 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         if self.coordinator.shared_panel_mode is True and not self._pending_candidates and not self._webrtc_sessions:
             return None
         if self._matching_session() is not None:
+            if getattr(self.coordinator.video_session, "consumer_owned", False) is True:
+                self._owned_session = self.coordinator.video_session
+                self._schedule_stream_idle_hangup()
             self.coordinator._stream_intents[self._stream_intent] = time.monotonic() + STREAM_CONNECT_GRACE
             return self.coordinator.rtsp_url
         try:
@@ -368,6 +371,18 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         lets go2rtc claim the camera on the first video session, which
         upgrades the picture-entity card from HLS to WebRTC.
         """
+        current = self._matching_session()
+        if (
+            self._viewer_started_video
+            and current is not None
+            and current.consumer_owned is True
+            and self._owned_session is not current
+        ):
+            self._owned_session = current
+            if self._stream_hangup_task is not None:
+                self._stream_hangup_task.cancel()
+                self._stream_hangup_task = None
+                self._schedule_stream_idle_hangup()
         await self.async_refresh_providers()
         self.async_write_ha_state()
 
@@ -412,7 +427,8 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self.coordinator._viewer_intents.add(intent)
         self._cancel_hangup()
         try:
-            if await self._ensure_target_video():
+            started = await self._ensure_target_video()
+            if started or getattr(self.coordinator.video_session, "consumer_owned", False) is True:
                 self._viewer_started_video = True
                 self._owned_session = self.coordinator.video_session
         except Exception as err:
@@ -544,6 +560,13 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         if self.coordinator.video_session is None or self.coordinator.inbound_ring_pending:
             return
         if self._owned_session is not None and self.coordinator.video_session is not self._owned_session:
+            return
+        recorder = getattr(self.coordinator, "clip_recorder", None)
+        if recorder is not None and recorder.active is True and recorder.session is self.coordinator.video_session:
+            return
+        server = self.coordinator.rtsp_server
+        if server is not None and isinstance(server.client_count, int) and server.client_count > 0:
+            self._schedule_stream_idle_hangup()
             return
         _LOGGER.debug("Last WebRTC viewer left — ending intercom call")
         self.coordinator.request_video_stop()

@@ -47,7 +47,9 @@ def _make_entry(*, connected: bool = True, has_config: bool = True, session_acti
     coordinator._last_push_probe_at = None
     coordinator._media_recovery_attempts = []
     coordinator._connection_lost = False
-    coordinator.clip_recorder = SimpleNamespace(active=False, last_result="idle")
+    coordinator.clip_recorder = SimpleNamespace(
+        active=False, last_result="idle", last_duration=None, last_audio_included=False
+    )
     coordinator.visitor_access = SimpleNamespace(mode="off", expires_at=0, last_result="disarmed")
     coordinator._selector_phase = "idle"
     coordinator._selector_probe_results = []

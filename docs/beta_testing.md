@@ -202,3 +202,17 @@ a new call if Stop or a real ring arrives during settling. It still moves the
 selector and requires on-site testing. Automatic recovery and failed consumer
 starts share bounded retries; a deliberately pressed Start resets the budget.
 Idle TCP probes are skipped while real received traffic keeps the connection alive.
+
+## b8 recording timing correction
+
+The requested recording interval starts after the first written keyframe.
+A temporary MPEG-TS capture tolerates late video headers. A second stream-copy remux trims to the requested media duration and removes
+the startup timestamp offset. Startup latency is additional; it no longer
+shortens the saved clip. AAC is copied from the capture stage into the final
+MP4. A native call that ends early can leave a shorter valid clip; the action
+response and diagnostics report its actual video duration and whether source audio was included. An advertised but inactive RTSP audio track falls back to video-only capture. Cancellation or an
+invalid capture removes both capture and partial files. Viewer/stream ownership transfers to consumer-started calls, so closing the last viewer keeps a matching recording alive and releases the unwatched call after recording.
+
+A local RTSP regression deliberately supplies undecodable interframes before a
+late keyframe, then validates actual MP4 duration and zero origin for video-only
+and AAC clips. Remote speech intelligibility remains an on-site check.

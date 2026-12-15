@@ -133,7 +133,11 @@ CLIP_SCHEMA = vol.Schema(
 async def _async_handle_record_clip(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
     entry = _service_target_entries(hass, call.data.get("config_entry_id"))[0]
     clip = await entry.runtime_data.clip_recorder.record(call.data["duration"], call.data["audio"])
-    return {"media_content_id": clip}
+    return {
+        "media_content_id": clip,
+        "duration": entry.runtime_data.clip_recorder.last_duration,
+        "audio_included": entry.runtime_data.clip_recorder.last_audio_included,
+    }
 
 
 VISITOR_ACCESS_SCHEMA = vol.Schema(

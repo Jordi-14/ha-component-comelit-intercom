@@ -1692,6 +1692,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 on_ring=self._on_ring_during_video,
                 on_media_reestablished=self._on_media_reestablished,
             )
+            session.consumer_owned = not reset_recovery_budget or (
+                not by_user and getattr(existing, "consumer_owned", False) is True
+            )
             # Publish the session ONLY after start() has completed its
             # readiness gate (first real NAL queued).  Publishing earlier
             # lets HA's stream worker open the RTSP URL while CTPP is

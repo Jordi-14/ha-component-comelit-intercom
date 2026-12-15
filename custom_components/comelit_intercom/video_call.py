@@ -107,6 +107,7 @@ class VideoCallSession:
     _protocol_profile = "6701w"
     _selector_handshake = False
     _answer_task: asyncio.Task[None] | None = None
+    consumer_owned = False
     _frame_acks = False
     _audio_requested = True
     _entrance_address: str | None = None

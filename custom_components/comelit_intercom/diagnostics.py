@@ -69,6 +69,8 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
             "native_entrance_count": len(coordinator.device_config.entrances) if coordinator.device_config else 0,
             "clip_active": coordinator.clip_recorder.active,
             "clip_result": coordinator.clip_recorder.last_result,
+            "clip_duration_s": coordinator.clip_recorder.last_duration,
+            "clip_audio_included": coordinator.clip_recorder.last_audio_included,
             "visitor_access_mode": coordinator.visitor_access.mode
             if time.monotonic() < coordinator.visitor_access.expires_at
             else "off",

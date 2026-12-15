@@ -1038,3 +1038,44 @@ async def test_snapshot_transfers_to_rtsp_consumer_without_hanging_it_up(camera)
     camera._stream_hangup_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await camera._stream_hangup_task
+
+
+async def test_viewer_adopts_call_started_by_a_recording(camera):
+    _wire_hass(camera)
+    camera.coordinator.video_session = MagicMock(consumer_owned=True)
+    camera.coordinator.async_ensure_video = AsyncMock(return_value=False)
+    ws = MagicMock()
+    ws.send_json = AsyncMock()
+    ws.close = AsyncMock()
+    ws.__aiter__.return_value = []
+    session = MagicMock(ws_connect=AsyncMock(return_value=ws))
+    with patch("custom_components.comelit_intercom.camera.go2rtc_endpoint", return_value=(session, "http://127.0.0.1")):
+        await camera.async_handle_async_webrtc_offer("fake", "viewer", MagicMock())
+    assert camera._viewer_started_video
+    assert camera._owned_session is camera.coordinator.video_session
+    with patch("custom_components.comelit_intercom.camera.VIEWER_HANGUP_DELAY", 0):
+        camera.close_webrtc_session("viewer")
+        await camera._hangup_task
+    camera.coordinator.async_stop_video.assert_awaited_once()
+
+
+async def test_media_recovery_transfers_viewer_cleanup_to_replacement_call(camera):
+    camera._viewer_started_video = True
+    camera._owned_session = MagicMock()
+    camera.coordinator.video_session = MagicMock(consumer_owned=True)
+    camera.async_refresh_providers = AsyncMock()
+    camera.async_write_ha_state = MagicMock()
+    await camera._async_video_state_changed()
+    assert camera._owned_session is camera.coordinator.video_session
+
+
+async def test_last_viewer_does_not_interrupt_an_active_clip(camera):
+    from types import SimpleNamespace
+
+    camera._viewer_started_video = True
+    camera.coordinator.video_session = MagicMock(consumer_owned=True)
+    camera._owned_session = camera.coordinator.video_session
+    camera.coordinator.clip_recorder = SimpleNamespace(active=True, session=camera.coordinator.video_session)
+    with patch("custom_components.comelit_intercom.camera.VIEWER_HANGUP_DELAY", 0):
+        await camera._hangup_after_last_viewer()
+    camera.coordinator.async_stop_video.assert_not_awaited()

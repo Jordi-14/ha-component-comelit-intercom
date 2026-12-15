@@ -237,13 +237,14 @@ async def test_clip_uses_existing_session_and_authenticated_media_without_answer
         return fn()
 
     o.hass.async_add_executor_job = executor
-    process = SimpleNamespace(returncode=None)
+    process = SimpleNamespace(returncode=None, stdout=asyncio.StreamReader())
 
     async def wait():
         process.returncode = 0
         return 0
 
     process.wait = wait
+    process.stdout.feed_eof()
 
     async def launch(*args, **kwargs):
         Path(args[-1]).write_bytes(b"fake mp4")
@@ -253,6 +254,7 @@ async def test_clip_uses_existing_session_and_authenticated_media_without_answer
 
     with (
         patch("custom_components.comelit_intercom.recording.ffmpeg_binary", return_value="/fake/ffmpeg"),
+        patch("custom_components.comelit_intercom.recording.clip_timeline", return_value=(0.0, 5.0)),
         patch(
             "custom_components.comelit_intercom.recording.asyncio.create_subprocess_exec",
             new=AsyncMock(side_effect=launch),
@@ -328,7 +330,7 @@ async def test_cancelled_clip_terminates_process_and_removes_partial(tmp_path):
         return fn()
 
     o.hass.async_add_executor_job = executor
-    process = SimpleNamespace(returncode=None)
+    process = SimpleNamespace(returncode=None, stdout=asyncio.StreamReader())
     launched = asyncio.Event()
     finished = asyncio.Event()
 
@@ -374,3 +376,12 @@ def test_automatic_opening_matches_only_the_explicit_native_source():
     access.native_ring("SB100002", 123)
     assert access.mode == "next_visitor"
     o.config_entry.async_create_background_task.assert_not_called()
+
+
+async def test_passive_ring_with_no_source_audio_does_not_wait_on_an_advertised_track():
+    o = owner()
+    recorder = ClipRecorder(o)
+    assert await recorder._audio_available(o.video_session, wait=False) is False
+    o.video_session.rtp_receiver._audio_packet_count = 1
+    o.video_session.rtp_receiver.last_audio_packet_at = time.monotonic()
+    assert await recorder._audio_available(o.video_session, wait=False) is True
