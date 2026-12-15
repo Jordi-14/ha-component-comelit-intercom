@@ -42,6 +42,8 @@ import socket
 import struct
 import time
 
+from .rtp_packet import parse_rtp_packet
+
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_RTP_PAYLOAD = 1400  # bytes — safe MTU headroom
@@ -372,15 +374,14 @@ class LocalRtspServer:
                 len(clients),
             )
 
-    def reset(self, renewal: bool = False) -> None:
+    def reset(self) -> None:
         """Reset for a new or renewed video call session.
 
         Drains stale media from existing queues (drain not replace, so
         RtpReceiver keeps pushing to the same queue objects the feed loops
         read).  NEVER resets RTP sequence/timestamp counters — the persistent
         HA stream worker stays connected across calls and any backwards jump
-        causes a "Timestamp discontinuity" error.  `renewal` is kept for
-        backwards compatibility with callers but no longer changes behaviour.
+        causes a "Timestamp discontinuity" error.
         """
         drained_nal = 0
         while not self.nal_queue.empty():
@@ -435,9 +436,7 @@ class LocalRtspServer:
             self._prime_client_with_parameter_sets(client)
 
         _LOGGER.debug(
-            "RTSP server reset (renewal=%s): drained %d NALs + %d audio, "
-            "%d client(s) remain, video_ts_out seeded to 0x%08X",
-            renewal,
+            "RTSP server reset: drained %d NALs + %d audio, %d client(s) remain, video_ts_out seeded to 0x%08X",
             drained_nal,
             drained_audio,
             len(self._active_clients),
@@ -712,28 +711,10 @@ class LocalRtspServer:
         PCMA only, and go2rtc may deliver PCMU (PT 0) depending on what the
         browser negotiated — µ-law bytes played as A-law sound like static.
         """
-        if len(rtp) < 12 or rtp[0] >> 6 != 2:
+        packet = parse_rtp_packet(rtp)
+        if packet is None or packet.payload_type not in (0, 8):
             return
-        cc = rtp[0] & 0x0F
-        has_ext = (rtp[0] >> 4) & 0x01
-        pt = rtp[1] & 0x7F
-        if pt not in (0, 8):  # only G.711 PCMU/PCMA
-            return
-        offset = 12 + 4 * cc
-        if has_ext:
-            if len(rtp) < offset + 4:
-                return
-            ext_words = (rtp[offset + 2] << 8) | rtp[offset + 3]
-            offset += 4 + 4 * ext_words
-        end = len(rtp)
-        if rtp[0] & 0x20:  # RTP padding is not audio.
-            padding = rtp[-1]
-            if padding == 0 or padding > end - offset:
-                return
-            end -= padding
-        payload = rtp[offset:end]
-        if not payload:
-            return
+        pt, payload = packet.payload_type, packet.payload
         if pt == 0:
             payload = payload.translate(_ULAW_TO_ALAW)
         payload = payload.translate(self._microphone_gain_table)

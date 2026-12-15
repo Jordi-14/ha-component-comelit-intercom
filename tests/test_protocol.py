@@ -4,7 +4,6 @@ import struct
 
 from custom_components.comelit_intercom.channels import ChannelType
 from custom_components.comelit_intercom.protocol import (
-    _CTPP_LEGACY_TS,
     ACTION_PEER,
     HEADER_MAGIC,
     HEADER_SIZE,
@@ -15,10 +14,8 @@ from custom_components.comelit_intercom.protocol import (
     encode_channel_close,
     encode_channel_open,
     encode_ctpp_init,
-    encode_door_init,
     encode_header,
     encode_json_message,
-    encode_open_door,
     encode_rtpc_link,
     is_json_body,
     parse_command_response,
@@ -114,52 +111,17 @@ class TestCommandResponse:
         assert ch_id == 42
 
 
-class TestDoorPayloads:
-    def test_ctpp_init_contains_address(self):
-        payload = encode_ctpp_init("00000001", 0)
-        assert b"000000010\x00" in payload
-        assert b"00000001\x00" in payload
-        # starts with expected magic bytes
-        assert payload[:4] == bytes([0xC0, 0x18, 0x5C, 0x8B])
-
-    def test_open_door_message(self):
-        payload = encode_open_door(MessageType.OPEN_DOOR, "000000013", "00000100")
-        # starts with OPEN_DOOR type LE
-        assert payload[:2] == struct.pack("<H", MessageType.OPEN_DOOR)
-        # sender (apt-address + apt-subaddress) then door address
-        assert payload.endswith(b"\xff\xff\xff\xff000000013\x0000000100\x00\x00")
-
-    def test_open_door_confirm_message(self):
-        payload = encode_open_door(MessageType.OPEN_DOOR_CONFIRM, "000000013", "00000100")
-        assert payload[:2] == struct.pack("<H", MessageType.OPEN_DOOR_CONFIRM)
-
-    def test_door_init_contains_output_index(self):
-        payload = encode_door_init("000000013", 1, "00000100")
-        assert payload[:4] == bytes([0xC0, 0x18, 0x70, 0xAB])
-        # output_index as LE uint32, then sender and door addresses
-        assert struct.pack("<I", 1) + b"\xff\xff\xff\xff000000013\x0000000100\x00" in payload
-
-    def test_ctpp_init_with_timestamp_differs_from_legacy(self):
-        """encode_ctpp_init with a timestamp must differ from the legacy hardcoded one."""
-        with_ts = encode_ctpp_init("SB000006", 1, timestamp=0x12345678)
-        legacy = encode_ctpp_init("SB000006", 1)
-        # the timestamp bytes at positions 2-5 must differ
-        assert with_ts[2:6] != legacy[2:6]
-        # legacy payload must embed _CTPP_LEGACY_TS
-        assert _CTPP_LEGACY_TS in legacy
-
-
 class TestVideoPayloads:
     def test_encode_rtpc_link_normal_first_byte(self):
-        """encode_rtpc_link without refresh=True uses 0x18 as first extra byte."""
+        """encode_rtpc_link without stop=True uses 0x18 as first extra byte."""
         msg = encode_rtpc_link("SB0000061", "SB100001", 0x21B5, 0x12345678)
         # extra starts at byte 8 (after prefix+timestamp+action+flags = 2+4+2+2)
         # first byte of extra should be 0x18
         assert bytes([0x18, 0x02]) in msg
 
     def test_encode_rtpc_link_refresh_first_byte(self):
-        """encode_rtpc_link with refresh=True uses 0x98 as first extra byte."""
-        msg = encode_rtpc_link("SB0000061", "SB100001", 0x21B5, 0x12345678, refresh=True)
+        """encode_rtpc_link with stop=True uses 0x98 as first extra byte."""
+        msg = encode_rtpc_link("SB0000061", "SB100001", 0x21B5, 0x12345678, stop=True)
         assert bytes([0x98, 0x02]) in msg
         assert bytes([0x18, 0x02]) not in msg
 
@@ -174,8 +136,8 @@ class TestAnswerSequencePayloads:
         assert prefix == 0x1840
 
     def test_encode_answer_peer_renewal_prefix(self):
-        """encode_answer_peer uses 0x1860 prefix when renewal=True."""
-        msg = encode_answer_peer("SB0000061", "SB000006", 0x12345678, renewal=True)
+        """encode_answer_peer uses 0x1860 prefix when enabled=False."""
+        msg = encode_answer_peer("SB0000061", "SB000006", 0x12345678, enabled=False)
         prefix = struct.unpack_from("<H", msg, 0)[0]
         assert prefix == 0x1860
 

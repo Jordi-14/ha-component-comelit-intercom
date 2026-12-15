@@ -104,7 +104,7 @@ class FakeComelitDevice:
     new-call answer_peer (0x1840 with ACTION_PEER at body[8:10]).
     """
 
-    def __init__(self, *, expect_initial_zero: bool = True) -> None:
+    def __init__(self, *, expect_initial_zero: bool = False) -> None:
         self._server: asyncio.Server | None = None
         self._writer: asyncio.StreamWriter | None = None
 

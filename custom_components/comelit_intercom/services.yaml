@@ -117,7 +117,7 @@ record_clip:
 
 set_visitor_access:
   name: Set expiring visitor access
-  description: Arm next-visitor or doctor automatic opening for one configured door. Requires optional automatic opening and transaction mode. Off disarms immediately. Never retries an uncertain command.
+  description: Arm next-visitor or doctor automatic opening for one configured door. Matches one configured door and native entrance source. Off disarms immediately. Never retries an uncertain command.
   fields:
     mode:
       required: true

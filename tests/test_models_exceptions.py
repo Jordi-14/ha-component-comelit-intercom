@@ -122,7 +122,7 @@ class TestExceptionHierarchy:
     def test_comelit_error_subclasses_homeassistant_error(self):
         # ComelitError inherits from HomeAssistantError (real or stub).
         from custom_components.comelit_intercom.exceptions import ComelitError
-        from tests.conftest import _HomeAssistantError
+        from homeassistant.exceptions import HomeAssistantError as _HomeAssistantError
 
         assert issubclass(ComelitError, _HomeAssistantError)
 

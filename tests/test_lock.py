@@ -17,6 +17,8 @@ def _door(index: int = 0, name: str = "Front") -> Door:
 def _coordinator(doors: list[Door] | None = None) -> MagicMock:
     coordinator = MagicMock()
     coordinator.device_name = "Comelit Intercom"
+    coordinator.config_entry.unique_id = "bridge"
+    coordinator.host = "192.0.2.10"
     coordinator.async_open_door = AsyncMock()
     coordinator.device_config = DeviceConfig(apt_address="SB000006", doors=doors if doors is not None else [_door()])
     return coordinator
@@ -28,7 +30,7 @@ def _lock(coordinator: MagicMock | None = None, door: Door | None = None) -> Com
     lock.coordinator = coordinator
     lock._entry_id = "entry"
     lock._door = door or _door()
-    lock._attr_unique_id = "entry_lock_0"
+    lock._attr_unique_id = "bridge_opendoor_SB100001_0_lock"
     lock._attr_name = "Front"
     return lock
 
@@ -70,7 +72,7 @@ class TestSetup:
 
         await async_setup_entry(MagicMock(), entry, lambda e: added.extend(e))
 
-        assert added[0].unique_id == "entry_lock_0"
+        assert added[0].unique_id == "bridge_opendoor_SB100001_0_lock"
 
 
 class TestComelitDoorLock:
@@ -107,3 +109,25 @@ class TestComelitDoorLock:
         coordinator = _coordinator()
         coordinator.device_config = None
         assert _lock(coordinator).available is False
+
+
+def test_hardware_identity_survives_discovery_reordering():
+    from custom_components.comelit_intercom.identity import door_unique_id
+
+    original = _door(1, "Gate")
+    owner = _coordinator([original])
+    lock = ComelitDoorLock(owner, original, "entry")
+    changed_order = Door(99, 7, "Renamed gate", original.apt_address, original.output_index)
+    owner.device_config.doors = [changed_order]
+    replacement = ComelitDoorLock(owner, changed_order, "entry")
+    assert lock.unique_id == replacement.unique_id
+    assert lock.available
+    assert lock.unique_id == door_unique_id("bridge", original) + "_lock"
+
+
+def test_default_actuator_module_and_explicit_default_have_one_identity():
+    from custom_components.comelit_intercom.identity import door_unique_id
+
+    implicit = Door(1, 0, "Actuator", "SBIO0255", 2, is_actuator=True)
+    explicit = Door(2, 1, "Actuator", "SBIO0255", 2, is_actuator=True, module_index=255)
+    assert door_unique_id("bridge", implicit) == door_unique_id("bridge", explicit)

@@ -54,12 +54,12 @@ class TestSetup:
         }
 
     @pytest.mark.asyncio
-    async def test_skips_without_doors(self):
+    async def test_core_ring_sensors_exist_without_discovered_relays(self):
         entry = MagicMock()
         entry.runtime_data = _coordinator(doors=False)
         added: list = []
         await async_setup_entry(MagicMock(), entry, lambda e: added.extend(e))
-        assert added == []
+        assert len(added) == 3
 
 
 class TestLastRing:

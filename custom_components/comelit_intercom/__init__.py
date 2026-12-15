@@ -309,15 +309,3 @@ async def async_remove_entry(hass: HomeAssistant, entry: ComelitLocalConfigEntry
     if the protocol is extended.
     """
     _LOGGER.info("Comelit Intercom entry removed: %s (%s)", entry.title, entry.entry_id)
-
-
-async def async_migrate_entry(hass: HomeAssistant, entry: ComelitLocalConfigEntry) -> bool:
-    """Keep the existing identity and credentials when upgrading camera releases."""
-    if entry.version > 2:
-        return False
-    options = dict(entry.options)
-    options.setdefault("door_strategy", "legacy")
-    options.setdefault("ring_video", False)
-    options.setdefault("shared_panel_mode", False)
-    hass.config_entries.async_update_entry(entry, version=2, minor_version=2, options=options)
-    return True

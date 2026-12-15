@@ -14,7 +14,6 @@ from custom_components.comelit_intercom.protocol import (
     encode_answer_peer,
     encode_call_accepted,
     encode_call_ack,
-    encode_door_open_during_video,
 )
 from custom_components.comelit_intercom.video_call import VideoCallSession
 
@@ -44,9 +43,6 @@ def test_incoming_accept_and_door_match_the_new_real_call_capture():
     )
     assert encode_call_accepted("SB0000041", "SB000004", 0x00202C82) == bytes.fromhex(
         "4018822c20000002000c0000ffffffff5342303030303034310053423030303030340000"
-    )
-    assert encode_door_open_during_video("SB0000041", "SB100001", 0x02222C82, 1, callee="SB000004") == bytes.fromhex(
-        "4018822c2202000d002d5342313030303031000001000000ffffffff5342303030303034310053423030303030340000"
     )
 
 
@@ -125,12 +121,3 @@ async def test_mic_starts_after_device_link_without_waiting_for_late_peer():
     await session._ack_active_message(client, client.get_channel("CTPP"), "SB0000041", "SB000004", peer)
     ack = client.send_binary.await_args.args[1]
     assert ack == bytes.fromhex("0018822c22020000ffffffff5342303030303034310053423030303030340000")
-
-
-async def test_incoming_session_door_uses_entrance_relay_and_apartment_callee():
-    session, client = session_with_capture()
-    session._call_counter = 0x02212C82
-    await session.async_open_door_on_ctpp("SB0000041", "SB100001", 1)
-    assert client.send_binary.await_args.args[1] == bytes.fromhex(
-        "4018822c2202000d002d5342313030303031000001000000ffffffff5342303030303034310053423030303030340000"
-    )

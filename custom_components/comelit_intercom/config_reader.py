@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -13,29 +12,6 @@ from .exceptions import ProtocolError
 from .models import Camera, DeviceConfig, Door, NativeEntrance
 
 _LOGGER = logging.getLogger(__name__)
-
-_SENSITIVE_KEY_PARTS = ("password", "token", "secret")
-
-
-def redact_config(value: Any) -> Any:
-    """Return a log-safe copy of the UCFG map.
-
-    The installation map carries the RTSP credentials of the cameras. They
-    are useful to the integration but must never end up in shared logs.
-    """
-    if isinstance(value, dict):
-        return {
-            key: "***" if any(part in str(key).lower() for part in _SENSITIVE_KEY_PARTS) else redact_config(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [redact_config(item) for item in value]
-    if isinstance(value, str) and "://" in value and "@" in value:
-        # rtsp://user:pass@host/... -> rtsp://***:***@host/...
-        scheme, rest = value.split("://", 1)
-        host = rest.rsplit("@", 1)[1]
-        return f"{scheme}://***:***@{host}"
-    return value
 
 
 async def get_device_config(client: IconaBridgeClient) -> DeviceConfig:
@@ -51,16 +27,24 @@ async def get_device_config(client: IconaBridgeClient) -> DeviceConfig:
 
     _LOGGER.debug("UCFG get-configuration request: %s", msg)
     response = await client.send_json(channel, msg)
-    _LOGGER.debug(
-        "UCFG get-configuration response (passwords redacted):\n%s",
-        json.dumps(redact_config(response), indent=2, ensure_ascii=False),
-    )
-
     code = response.get("response-code", 0)
     if code != 200:
         raise ProtocolError(f"Config request returned code {code}")
 
-    return _parse_config(response)
+    try:
+        config = _parse_config(response)
+        config.apt_subaddress = int(config.apt_subaddress)
+        source = f"{config.apt_address}{config.apt_subaddress}"
+        if (
+            not isinstance(config.apt_address, str)
+            or not config.apt_address
+            or config.apt_subaddress < 0
+            or len(source.encode("ascii")) > 10
+        ):
+            raise ValueError("Invalid apartment address")
+    except (ValueError, TypeError, AttributeError) as err:
+        raise ProtocolError("Device returned an invalid ViP configuration") from err
+    return config
 
 
 def _parse_config(data: dict[str, Any]) -> DeviceConfig:

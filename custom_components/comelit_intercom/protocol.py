@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import struct
-from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, cast
 
@@ -18,11 +17,9 @@ NULL = b"\x00"
 # CTPP init message magic byte sequences (from PCAP analysis)
 _CTPP_INIT_FLAGS1 = bytes([0x00, 0x11])
 _CTPP_INIT_FLAGS2 = bytes([0x00, 0x40])
-_CTPP_INIT_CAPABILITY = bytes([0x18, 0xC2])  # protocol constant (PCAP-verified; echoed by device in renewals)
 _CTPP_INIT_SEPARATOR = bytes([0x10, 0x0E])
 _CTPP_INIT_ZERO_PAD = bytes([0x00, 0x00, 0x00, 0x00])
 _CTPP_ADDR_WILDCARD = bytes([0xFF, 0xFF, 0xFF, 0xFF])
-_CTPP_LEGACY_TS = bytes([0x5C, 0x8B, 0x2B, 0x73])  # hardcoded timestamp for door open flow
 
 
 class MessageType(IntEnum):
@@ -30,9 +27,6 @@ class MessageType(IntEnum):
 
     COMMAND = 0xABCD
     END = 0x01EF
-    OPEN_DOOR_INIT = 0x18C0
-    OPEN_DOOR = 0x1800
-    OPEN_DOOR_CONFIRM = 0x1820
 
 
 def advance_call_sequence(counter: int) -> int:
@@ -201,123 +195,31 @@ def fin_word(device_ts: int) -> int:
 def encode_ctpp_init(
     apt_address: str,
     apt_subaddress: int,
-    timestamp: int | None = None,
-    local_id: int | None = None,
+    timestamp: int,
 ) -> bytes:
-    """Encode the CTPP channel init message (Phase A of door open).
+    """Encode CTP REGISTER using one explicit connection/counter word.
 
     Sent after opening the CTPP channel. The timestamp fills bytes 2-5 and
     must be reused in subsequent ACKs so the device can match them to this
     init (bytes 2-3 act as a "session ID" that must stay consistent).
 
     The body is a CTP REGISTER (opcode 0x0040) followed by the 16-bit local
-    connection id.  ``local_id=None`` keeps the historic fixed 0x18C2 used by
-    the door/video flows; the VIP registration passes the header's own
-    connection id (``timestamp & 0xFFFF``) so both fields agree.
+    connection id. It always matches the connection in the header
+    (``timestamp & 0xFFFF``).
     """
     addr_with_sub = f"{apt_address}{apt_subaddress}"
     buf = bytearray()
     buf += struct.pack("<H", 0x18C0)
-    if timestamp is not None:
-        buf += struct.pack("<I", timestamp)
-    else:
-        buf += _CTPP_LEGACY_TS
+    buf += struct.pack("<I", timestamp)
     buf += _CTPP_INIT_FLAGS1
     buf += _CTPP_INIT_FLAGS2
-    buf += struct.pack("<H", local_id & 0xFFFF) if local_id is not None else _CTPP_INIT_CAPABILITY
+    buf += struct.pack("<H", timestamp & 0xFFFF)
     buf += _null_terminated(addr_with_sub)
     buf += _CTPP_INIT_SEPARATOR
     buf += _CTPP_INIT_ZERO_PAD
     buf += _CTPP_ADDR_WILDCARD
     buf += _null_terminated(addr_with_sub)
     buf += _null_terminated(apt_address)
-    buf += b"\x00"
-    return bytes(buf)
-
-
-def encode_open_door(
-    msg_type: MessageType,
-    source_address: str,
-    door_apt_address: str,
-) -> bytes:
-    """Encode an OPEN_DOOR or OPEN_DOOR_CONFIRM message (Phase B/D).
-
-    ``source_address`` is the sender's registered ViP address (apt-address +
-    apt-subaddress) — the same field the Android app fills with its own
-    address in the PCAP-verified in-call door open (see
-    ``encode_door_open_during_video``).
-    """
-    buf = bytearray()
-    buf += struct.pack("<H", msg_type)
-    buf += bytes([0x5C, 0x8B])
-    buf += bytes([0x2C, 0x74, 0x00, 0x00])
-    buf += bytes([0xFF, 0xFF, 0xFF, 0xFF])
-    buf += _null_terminated(source_address)
-    buf += _null_terminated(door_apt_address)
-    buf += b"\x00"
-    return bytes(buf)
-
-
-def encode_door_init(
-    source_address: str,
-    output_index: int,
-    door_apt_address: str,
-) -> bytes:
-    """Encode the door-specific init message (Phase C of door open).
-
-    The relay is selected by the explicit ``output_index`` field; the address
-    pair is sender (``source_address``, apt-address + apt-subaddress) then
-    door.  Using apt-address + output-index as the sender only works where
-    the two coincide — other firmware silently drops frames from an address
-    that has no registration.
-    """
-    buf = bytearray()
-    buf += bytes([0xC0, 0x18, 0x70, 0xAB])
-    buf += bytes([0x29, 0x9F, 0x00, 0x0D])
-    buf += bytes([0x00, 0x2D])
-    buf += _null_terminated(door_apt_address)
-    buf += b"\x00"
-    buf += struct.pack("<I", output_index)
-    buf += bytes([0xFF, 0xFF, 0xFF, 0xFF])
-    buf += _null_terminated(source_address)
-    buf += _null_terminated(door_apt_address)
-    buf += b"\x00"
-    return bytes(buf)
-
-
-def encode_actuator_init(
-    apt_address: str,
-    output_index: int,
-    actuator_apt_address: str,
-    module_index: int = 255,
-) -> bytes:
-    """Encode actuator init message (alternative door type)."""
-    buf = bytearray()
-    buf += bytes([0xC0, 0x18, 0x45, 0xBE])
-    buf += bytes([0x8F, 0x5C, 0x00, 0x04])
-    if not 0 <= module_index <= 255 or not 0 <= output_index <= 255:
-        raise ValueError("Actuator module and output must fit in one byte")
-    buf += bytes([0x00, 0x20, module_index, output_index])
-    buf += bytes([0xFF, 0xFF, 0xFF, 0xFF])
-    buf += _null_terminated(f"{apt_address}{output_index}")
-    buf += _null_terminated(actuator_apt_address)
-    buf += b"\x00"
-    return bytes(buf)
-
-
-def encode_actuator_open(
-    apt_address: str,
-    output_index: int,
-    actuator_apt_address: str,
-    confirm: bool = False,
-) -> bytes:
-    """Encode actuator open/confirm message."""
-    buf = bytearray()
-    buf += bytes([0x20 if confirm else 0x00, 0x18, 0x45, 0xBE])
-    buf += bytes([0x8F, 0x5C, 0x00, 0x04])
-    buf += bytes([0xFF, 0xFF, 0xFF, 0xFF])
-    buf += _null_terminated(f"{apt_address}{output_index}")
-    buf += _null_terminated(actuator_apt_address)
     buf += b"\x00"
     return bytes(buf)
 
@@ -331,8 +233,6 @@ ACTION_RTPC_LINK = 0x000A
 ACTION_VIDEO_CONFIG = 0x001A
 ACTION_PEER = 0x0070  # "accept call" / peer (answer sequence msg 1)
 ACTION_CONFIG_ACK = 0x000E  # supplemental config ACK (answer sequence msg 2)
-ACTION_HANGUP = 0x002D  # '-' = hangup
-ACTION_DOOR_OPEN = 0x000D  # door open on active video CTPP channel (PCAP-verified)
 ACTION_CALL_ACCEPTED = 0x0002  # device→app on outbound; app→device on inbound answer
 ACTION_RTPC2_READY = 0x0003  # sent by app after RTPC2 opens on inbound answer (PCAP-verified)
 ACTION_CALL_RELEASE = 0x000E  # app→device end-call on the active CTPP channel
@@ -509,17 +409,17 @@ def encode_stop_media_during_video(
     return bytes(buf)
 
 
-def encode_rtpc_link(caller: str, callee: str, rtpc_req_id: int, timestamp: int, refresh: bool = False) -> bytes:
+def encode_rtpc_link(caller: str, callee: str, rtpc_req_id: int, timestamp: int, stop: bool = False) -> bytes:
     """Encode RTPC link message (4018 prefix, action 0x000A).
 
     Links an RTPC channel to the active call.
     Extra: [first_byte 0x02] [4 zeros] [rtpc_req_id LE16] [2 zeros]
 
-    When refresh=True (re-establishment after CALL_END), first_byte is 0x98
+    When stop=True, first_byte is 0x98
     instead of 0x18 (bit 7 set, PCAP-verified).
     """
     extra = bytearray()
-    extra += bytes([0x98 if refresh else 0x18, 0x02, 0x00, 0x00, 0x00, 0x00])
+    extra += bytes([0x98 if stop else 0x18, 0x02, 0x00, 0x00, 0x00, 0x00])
     extra += struct.pack("<H", rtpc_req_id)
     extra += bytes([0x00, 0x00])
     return _build_ctpp_video_msg(
@@ -557,7 +457,7 @@ def encode_video_config(
     extra += b"\xff\xff" + struct.pack("<I", bitrate_kbps)
     extra += struct.pack("<H", width)
     extra += struct.pack("<H", height)
-    # Captured legacy calls use 320x240. The app's HD profile sets both
+    # Captured native ring calls request 320x240. The app's HD profile sets both
     # advertised resolution bounds to 1024x608 (MT-6741W screenshot).
     extra += struct.pack("<H", secondary_width)
     extra += struct.pack("<H", secondary_height)
@@ -596,7 +496,7 @@ def encode_answer_peer(
     caller: str,
     callee: str,
     timestamp: int,
-    renewal: bool = False,
+    enabled: bool = True,
     inbound: bool = False,
     extended: bool = False,
 ) -> bytes:
@@ -613,11 +513,11 @@ def encode_answer_peer(
     Inbound:  callee=our_base_addr, extra 0x0000 padding before separator.
     Both formats include caller after the separator.
 
-    Initial call: prefix=0x1840, flag=0x01
-    Renewal:      prefix=0x1860, flag=0x00
+    Voice on:  prefix=0x1840, flag=0x01
+    Voice off: prefix=0x1860, flag=0x00
     """
-    prefix = 0x1860 if renewal else 0x1840
-    flag = b"\x00\x00" if renewal else b"\x01\x00"
+    prefix = 0x1840 if enabled else 0x1860
+    flag = b"\x01\x00" if enabled else b"\x00\x00"
     inner_payload = caller.encode("ascii") + b"\x00" + flag
     buf = bytearray()
     buf += struct.pack("<H", prefix)
@@ -688,90 +588,3 @@ def encode_call_accepted(caller: str, callee: str, timestamp: int) -> bytes:
         callee=callee,
         extra=b"\x00\x00",
     )
-
-
-def encode_door_open_during_video(
-    our_addr: str,
-    entrance_addr: str,
-    call_counter: int,
-    relay_index: int,
-    *,
-    callee: str | None = None,
-) -> bytes:
-    """Encode a door open command for use on an active video CTPP channel.
-
-    PCAP-verified (camera_feed_with_open_door_local.pcap): during video the
-    Android app sends a SINGLE 0x1840/0x000D message on the existing video
-    CTPP channel — no separate channel open, no 6-step sequence.
-
-    Body structure (48 bytes):
-      [LE16 0x1840] [LE32 counter] [BE16 0x000D] [BE16 0x002D]
-      [entrance_addr padded to 10] [LE32 relay_index] [4x 0xFF]
-      [our_addr padded to 10] [callee padded to 10]
-
-    The callee is the entrance for a call we started (manual viewing), but our
-    apartment base address during an incoming call — per an official-app
-    capture of an in-call open on an answered ring (cuchipandy/comelit-cuchicodex,
-    Apache-2.0).
-
-    relay_index: the door's output_index from the device config (PCAP shows 1
-    for the only door on that device; use door.output_index for our device).
-    """
-    our_b = our_addr.encode("ascii").ljust(10, b"\x00")[:10]
-    entr_b = entrance_addr.encode("ascii").ljust(10, b"\x00")[:10]
-    buf = bytearray()
-    buf += struct.pack("<H", 0x1840)
-    buf += struct.pack("<I", call_counter)
-    buf += struct.pack(">H", ACTION_DOOR_OPEN)
-    buf += struct.pack(">H", 0x002D)
-    buf += entr_b
-    buf += struct.pack("<I", relay_index)
-    buf += b"\xff\xff\xff\xff"
-    buf += our_b
-    buf += callee.encode("ascii").ljust(10, b"\x00")[:10] if callee is not None else entr_b
-    return bytes(buf)
-
-
-@dataclass
-class RtpHeader:
-    """Parsed RTP header fields."""
-
-    version: int
-    padding: bool
-    extension: bool
-    csrc_count: int
-    marker: bool
-    payload_type: int
-    sequence: int
-    timestamp: int
-    ssrc: int
-
-
-def decode_rtp_header(data: bytes) -> tuple[RtpHeader, bytes]:
-    """Parse ICONA header + RTP header from a UDP video packet.
-
-    Strips the 8-byte ICONA header, parses 12-byte RTP header,
-    returns (RtpHeader, payload).
-    """
-    if len(data) < HEADER_SIZE + 12:
-        raise ValueError(f"Packet too short for ICONA+RTP: {len(data)} bytes")
-
-    # Skip ICONA 8-byte header
-    rtp_data = data[HEADER_SIZE:]
-
-    byte0 = rtp_data[0]
-    byte1 = rtp_data[1]
-    header = RtpHeader(
-        version=(byte0 >> 6) & 0x03,
-        padding=bool((byte0 >> 5) & 0x01),
-        extension=bool((byte0 >> 4) & 0x01),
-        csrc_count=byte0 & 0x0F,
-        marker=bool((byte1 >> 7) & 0x01),
-        payload_type=byte1 & 0x7F,
-        sequence=struct.unpack(">H", rtp_data[2:4])[0],
-        timestamp=struct.unpack(">I", rtp_data[4:8])[0],
-        ssrc=struct.unpack(">I", rtp_data[8:12])[0],
-    )
-
-    payload = rtp_data[12:]
-    return header, payload

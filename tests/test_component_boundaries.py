@@ -8,33 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.comelit_intercom import async_migrate_entry
 from custom_components.comelit_intercom.camera import ComelitIntercomCamera
 from custom_components.comelit_intercom.config_reader import _parse_config
 from custom_components.comelit_intercom.control import ControlResult, ControlStatus
-from custom_components.comelit_intercom.entity_migration import door_unique_id
+from custom_components.comelit_intercom.identity import door_unique_id
 from custom_components.comelit_intercom.models import PushEvent
-from custom_components.comelit_intercom.token import TokenExtractionError, _parse_token_from_archive
-
-
-async def test_migration_preserves_data_identity_and_user_options():
-    entry = SimpleNamespace(
-        version=2,
-        minor_version=1,
-        unique_id="192.0.2.10",
-        data={"host": "192.0.2.10", "token": "existing"},
-        options={"custom": True},
-    )
-    hass = MagicMock()
-    assert await async_migrate_entry(hass, entry)
-    changes = hass.config_entries.async_update_entry.call_args.kwargs
-    assert "data" not in changes and "unique_id" not in changes
-    assert changes["options"] == {
-        "custom": True,
-        "door_strategy": "legacy",
-        "ring_video": False,
-        "shared_panel_mode": False,
-    }
+from custom_components.comelit_intercom.device_web import TokenExtractionError, read_users_cfg
 
 
 def test_realistic_existing_door_and_module_identities_survive_parsing():
@@ -62,17 +41,6 @@ def coordinator():
     from tests.test_coordinator import _make_coordinator
 
     return _make_coordinator(with_client=True)
-
-
-def test_empty_peer_action_retains_configured_target_and_matches_output():
-    from custom_components.comelit_intercom.models import Door
-
-    coord = coordinator()
-    coord._config.raw = {
-        "vip": {"user-parameters": {"opendoor-actions": {"action": "peer", "apt-address": "", "output-index": 2}}}
-    }
-    assert coord._uses_peer_tap(Door(0, 0, "Door", "SB100001", 2))
-    assert not coord._uses_peer_tap(Door(0, 0, "Other", "SB100001", 1))
 
 
 async def test_shared_control_reuses_transport_and_reports_refusal():
@@ -117,9 +85,9 @@ def test_passive_rings_do_not_schedule_video():
 
 
 def test_nested_users_config_has_a_decompression_bound(monkeypatch):
-    from custom_components.comelit_intercom import token
+    from custom_components.comelit_intercom import device_web
 
-    monkeypatch.setattr(token, "MAX_USERS_BYTES", 128)
+    monkeypatch.setattr(device_web, "MAX_USERS_BYTES", 128)
     content = gzip.compress(b"x" * 1000)
     archive = io.BytesIO()
     with tarfile.open(fileobj=archive, mode="w:gz") as tar:
@@ -127,4 +95,4 @@ def test_nested_users_config_has_a_decompression_bound(monkeypatch):
         member.size = len(content)
         tar.addfile(member, io.BytesIO(content))
     with pytest.raises(TokenExtractionError, match="size limit"):
-        _parse_token_from_archive(archive.getvalue())
+        read_users_cfg(archive.getvalue())

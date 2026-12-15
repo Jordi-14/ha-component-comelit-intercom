@@ -25,10 +25,19 @@ class VisitorAccess:
         self.last_result = "disarmed"
         self._generation = 0
         self._busy = False
+        self._task: asyncio.Task[None] | None = None
         self._seen: set[tuple[str, int]] = set()
 
-    def cancel(self) -> None:
+    def cancel_pending(self) -> None:
+        """Cancel this ring's queued work while retaining an armed doctor policy."""
         self._generation += 1
+        task, self._task = self._task, None
+        self._busy = False
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    def cancel(self) -> None:
+        self.cancel_pending()
         self.mode = "off"
         self.target = None
         self.entrance_address = None
@@ -41,10 +50,6 @@ class VisitorAccess:
             return
         if mode not in ("next_visitor", "doctor") or not 1 <= minutes <= 120:
             raise HomeAssistantError("Choose next_visitor or doctor for 1-120 minutes")
-        if not self.owner.config_entry.options.get("allow_auto_open", False):
-            raise HomeAssistantError("Enable optional automatic opening in Configure first")
-        if self.owner.config_entry.options.get("door_strategy") != "transaction":
-            raise HomeAssistantError("Automatic opening requires matched transaction control mode")
         if self.owner.config_entry.options.get("multi_entrance", False):
             raise HomeAssistantError(
                 "Automatic opening is unavailable for shared selector routes; use verified manual entrance control"
@@ -91,7 +96,7 @@ class VisitorAccess:
         if self.mode == "next_visitor":
             self.mode = "off"  # consume before scheduling, including uncertain delivery
         self._busy = True
-        self.owner.config_entry.async_create_background_task(
+        self._task = self.owner.config_entry.async_create_background_task(
             self.owner.hass,
             self._dispatch(target, generation, self.owner._video_stop_generation),
             "comelit-visitor-access",
@@ -110,9 +115,18 @@ class VisitorAccess:
             if time.monotonic() >= self.expires_at:
                 return
             self.last_result = "dispatching"
-            await self.owner._async_shared_control(target)
+            async with asyncio.timeout(max(0.0, self.expires_at - time.monotonic())):
+                await self.owner.async_open_door(target)
             self.last_result = "completed_check_control_result"
+        except TimeoutError:
+            if time.monotonic() >= self.expires_at:
+                self.mode = "off"
+                self.last_result = "expired"
+            else:
+                self.last_result = "failed_no_retry"
         except Exception:
             self.last_result = "failed_no_retry"
         finally:
-            self._busy = False
+            if self._task is asyncio.current_task():
+                self._task = None
+                self._busy = False

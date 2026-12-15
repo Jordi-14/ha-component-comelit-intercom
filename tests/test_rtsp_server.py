@@ -210,7 +210,7 @@ class TestReset:
         server._video_seq = 100
         server._audio_seq = 50
         server._audio_ts = 8000
-        server.reset(renewal=False)
+        server.reset()
         assert server._video_seq == 100
         assert server._audio_seq == 50
         assert server._audio_ts == 8000
@@ -228,7 +228,7 @@ class TestReset:
         server._video_seq = 200
         server._audio_seq = 100
         server._audio_ts = 16000
-        server.reset(renewal=True)
+        server.reset()
         assert server._video_seq == 200
         assert server._audio_seq == 100
         assert server._audio_ts == 16000

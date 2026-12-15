@@ -27,10 +27,10 @@ async def async_setup_entry(
     entry: ComelitLocalConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up image entities — only when the device has an intercom (doors)."""
+    """Set up image entities — for the intercom."""
     coordinator = entry.runtime_data
     config = coordinator.device_config
-    if not config or not config.doors:
+    if config is None:
         return
     async_add_entities([LastRingImage(coordinator, entry.entry_id)])
 

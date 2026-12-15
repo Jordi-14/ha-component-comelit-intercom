@@ -35,7 +35,7 @@ async def test_missing_native_call_refreshes_only_idle_registration():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("condition", ["media", "native", "stop", "expired", "disabled"])
+@pytest.mark.parametrize("condition", ["media", "native", "stop", "expired"])
 async def test_recovery_never_competes_with_media_or_a_native_call(condition):
     o = owner()
     r = IncomingRecovery(o)
@@ -46,8 +46,6 @@ async def test_recovery_never_competes_with_media_or_a_native_call(condition):
         o.inbound_ring_pending = True
     if condition == "stop":
         o._video_stop_generation = 1
-    if condition == "disabled":
-        o.config_entry.options = {"enable_notifications": False}
     now = 146 if condition == "expired" else 101
     with (
         patch("custom_components.comelit_intercom.incoming_recovery.time.monotonic", return_value=now),

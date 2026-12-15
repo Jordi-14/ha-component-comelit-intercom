@@ -1,7 +1,7 @@
 """CTPP channel helpers: shared init/handshake sequence.
 
-All CTPP consumers (VIP listener, video session, standalone door open) use
-ctpp_init_sequence() so the registration handshake is implemented exactly once.
+CTPP registration and call-setup handshakes share the same timestamp-derived
+registration encoder. Incoming rings retain their own connection ownership.
 """
 
 from __future__ import annotations
@@ -33,15 +33,13 @@ async def ctpp_init_sequence(
     apt_addr: str,
     apt_sub: int,
     our_addr: str,
-    timestamp: int | None = None,
+    timestamp: int,
     response_timeout: float = 5.0,
-    send_ack: bool = True,
 ) -> None:
     """CTPP handshake: init → drain 2 responses → optionally send ACK pair.
 
-    The ACK pair (0x1800 + 0x1820) is required for VIP listener and video
-    sessions but must NOT be sent for standalone door opens — the original
-    door open flow never sent it.
+    The ACK pair is the manual-call initialization sequence. Idle incoming-call
+    registration uses the device-response-driven ctpp_register handler.
 
     Args:
         client: the shared ICONA Bridge client.
@@ -51,23 +49,20 @@ async def ctpp_init_sequence(
         our_addr: full address including subaddress (e.g. "SB0000061").
         timestamp: LE32 timestamp to embed in the init message.
         response_timeout: seconds to wait for each device response.
-        send_ack: send the ACK pair after draining responses (default True).
     """
     init_payload = encode_ctpp_init(apt_addr, apt_sub, timestamp)
     await client.send_binary(channel, init_payload)
 
     await read_response_ctpp(client, channel, response_timeout)
 
-    if send_ack:
-        assert timestamp is not None, "timestamp required when send_ack=True"
-        ack_ts = (timestamp + _CTR_INCR_BOTH) & 0xFFFFFFFF
-        await client.send_binary(channel, encode_call_response_ack(our_addr, apt_addr, ack_ts))
-        await client.send_binary(channel, encode_call_response_ack(our_addr, apt_addr, ack_ts, prefix=0x1820))
-        _LOGGER.debug(
-            "CTPP ACK pair sent (init_ts=0x%08X ack_ts=0x%08X)",
-            timestamp,
-            ack_ts,
-        )
+    ack_ts = (timestamp + _CTR_INCR_BOTH) & 0xFFFFFFFF
+    await client.send_binary(channel, encode_call_response_ack(our_addr, apt_addr, ack_ts))
+    await client.send_binary(channel, encode_call_response_ack(our_addr, apt_addr, ack_ts, prefix=0x1820))
+    _LOGGER.debug(
+        "CTPP ACK pair sent (init_ts=0x%08X ack_ts=0x%08X)",
+        timestamp,
+        ack_ts,
+    )
 
 
 PREFIX_VIP_EVENT = 0x1860
@@ -103,7 +98,7 @@ async def ctpp_register(
 
     Returns the number of registration answers received (0 = device silent).
     """
-    await client.send_binary(channel, encode_ctpp_init(apt_addr, apt_sub, timestamp, local_id=timestamp & 0xFFFF))
+    await client.send_binary(channel, encode_ctpp_init(apt_addr, apt_sub, timestamp))
     held: list[bytes] = []
     answers = 0
     reads = 0
@@ -152,7 +147,7 @@ async def ctpp_reregister(
     timestamp: int,
 ) -> None:
     """Re-send the registration in place; the running listener ACKs the answers."""
-    await client.send_binary(channel, encode_ctpp_init(apt_addr, apt_sub, timestamp, local_id=timestamp & 0xFFFF))
+    await client.send_binary(channel, encode_ctpp_init(apt_addr, apt_sub, timestamp))
 
 
 async def read_response_ctpp(

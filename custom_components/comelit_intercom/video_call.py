@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 from .channels import Channel, ChannelType
 from .client import IconaBridgeClient
-from .const import DEFAULT_VIDEO_QUALITY, DOMAIN, VIDEO_QUALITY_PROFILES
+from .const import DEFAULT_PROTOCOL_PROFILE, DEFAULT_VIDEO_QUALITY, DOMAIN, VIDEO_QUALITY_PROFILES
 from .ctp import parse_ctp_packet
 from .ctpp import ctpp_init_sequence
 from .exceptions import VideoCallError
@@ -30,7 +30,6 @@ from .protocol import (
     encode_call_init,
     encode_call_release,
     encode_call_response_ack,
-    encode_door_open_during_video,
     encode_rtpc2_ready,
     encode_rtpc_link,
     encode_setup_ack,
@@ -104,11 +103,10 @@ class VideoCallSession:
     _on_ctpp_init: Callable[[int], None] | None = None
     _outbound_device_rtpc: Channel | None = None
     _outbound_entrance = ""
-    _protocol_profile = "6701w"
+    _protocol_profile = DEFAULT_PROTOCOL_PROFILE
     _selector_handshake = False
     _answer_task: asyncio.Task[None] | None = None
     consumer_owned = False
-    _frame_acks = False
     _audio_requested = True
     _entrance_address: str | None = None
 
@@ -123,13 +121,11 @@ class VideoCallSession:
         on_ring: Callable[[str, int], None] | None = None,
         on_release: Callable[[int], None] | None = None,
         video_quality: str = DEFAULT_VIDEO_QUALITY,
-        protocol_profile: str = "6701w",
+        protocol_profile: str = DEFAULT_PROTOCOL_PROFILE,
         selector_handshake: bool = False,
         registration_ack_ts: int = 0,
         on_ctpp_init: Callable[[int], None] | None = None,
-        audio_reoffer: bool = True,
         enable_audio: bool = True,
-        frame_acks: bool = False,
         entrance_address: str | None = None,
         on_media_reestablished: Callable[[], None] | None = None,
     ) -> None:
@@ -152,9 +148,7 @@ class VideoCallSession:
         # (10 = answered by another receiver, 0 = caller left / timed out).
         self._on_release = on_release
         self._config = config
-        self._audio_reoffer = audio_reoffer
         self._audio_requested = enable_audio
-        self._frame_acks = frame_acks
         self._entrance_address = entrance_address
         self._auto_timeout = auto_timeout
         self._external_rtsp = rtsp_server is not None
@@ -220,10 +214,10 @@ class VideoCallSession:
         return self._rtsp_server
 
     def _video_dimensions(self, *, inbound: bool = False) -> tuple[int, int]:
-        """Return the requested size, preserving legacy inbound signaling."""
+        """Return the requested size, using the panel-native inbound request."""
         if self._video_quality == "high":
             return (1024, 608)
-        if inbound and self._video_quality == "compatible":
+        if inbound and self._video_quality == "native":
             return (320, 240)
         return (800, 480)
 
@@ -438,13 +432,10 @@ class VideoCallSession:
             # entrance_addr = the entrance panel address from entrance-address-book.
             # This appears as the SECOND address in call-phase messages (PCAP-verified).
             # For init-phase ACKs, we use apt_addr (without sub) as second address.
-            entrance_addr = self._entrance_address or self._config.caller_address or our_addr
+            entrance_addr = self._entrance_address or self._config.caller_address
+            if not isinstance(entrance_addr, str) or not entrance_addr:
+                raise VideoCallError(translation_domain=DOMAIN, translation_key="video_no_entrance")
             self._outbound_entrance = entrance_addr
-            if not self._config.caller_address:
-                _LOGGER.warning(
-                    "entrance-address-book is empty — using our_addr as entrance_addr. "
-                    "Video call may fail if device requires a distinct entrance address."
-                )
 
             # Step 1: Open CTPP + CSPB channels (PCAP shows both are needed).
             # CRITICAL: Use ChannelType.UAUT (type=7) for ALL channels — the real
@@ -728,9 +719,9 @@ class VideoCallSession:
             )
             return receiver
 
-        except Exception as e:
+        except BaseException as e:
             await self._cleanup()
-            if isinstance(e, VideoCallError):
+            if not isinstance(e, Exception) or isinstance(e, VideoCallError):
                 raise
             raise VideoCallError(
                 translation_domain=DOMAIN,
@@ -794,9 +785,9 @@ class VideoCallSession:
             if audio is not None and video is not None:
                 packets.extend(
                     [
-                        encode_rtpc_link(our_addr, callee, audio.server_channel_id, next_counter(), refresh=True),
+                        encode_rtpc_link(our_addr, callee, audio.server_channel_id, next_counter(), stop=True),
                         encode_video_stop(our_addr, callee, video.server_channel_id, next_counter()),
-                        encode_answer_peer(our_addr, callee, next_counter(), renewal=True, inbound=True),
+                        encode_answer_peer(our_addr, callee, next_counter(), enabled=False, inbound=True),
                     ]
                 )
             for packet in packets:
@@ -1147,7 +1138,7 @@ class VideoCallSession:
         Inbound answers still require the captured device timestamp transform.
         The caller holds _ctpp_lock so door/peer messages cannot reuse a counter.
         """
-        if self._frame_acks and len(data) >= 32 and int.from_bytes(data[6:8], "big") == 0:
+        if len(data) >= 32 and int.from_bytes(data[6:8], "big") == 0:
             # Empty DATA does not consume a sequence number. Its ACK echoes
             # the peer's next expected seq without advancing either counter.
             return fin_word(int.from_bytes(data[2:6], "little"))
@@ -1291,7 +1282,7 @@ class VideoCallSession:
 
         # 9. Drain stale RTSP queues while keeping RTP seq/ts monotonic
         if self._rtsp_server:
-            self._rtsp_server.reset(renewal=True)
+            self._rtsp_server.reset()
             self._rtsp_server.mark_ready()
 
         _LOGGER.debug("Re-establish: done, counter=0x%08X", call_counter)
@@ -1407,11 +1398,10 @@ class VideoCallSession:
         counter = advance_call_sequence(counter)
         await client.send_binary(ctpp, encode_answer_peer(our_addr, entrance_addr, counter, extended=True))
         self._audio_voice_sent = True
-        if getattr(self, "_audio_reoffer", True):
-            counter = advance_call_sequence(counter)
-            await client.send_binary(ctpp, encode_rtpc_link(our_addr, entrance_addr, audio_handle, counter))
+        counter = advance_call_sequence(counter)
+        await client.send_binary(ctpp, encode_rtpc_link(our_addr, entrance_addr, audio_handle, counter))
         self.audio_enable_count = getattr(self, "audio_enable_count", 0) + 1
-        self._note("audio_enabled", audio_handle=audio_handle, reoffer=int(getattr(self, "_audio_reoffer", True)))
+        self._note("audio_enabled", audio_handle=audio_handle)
         return counter
 
     def _start_outbound_audio(self) -> None:
@@ -1640,6 +1630,9 @@ class VideoCallSession:
 
             return receiver
 
+        except asyncio.CancelledError:
+            await self._cleanup()
+            raise
         except Exception as e:
             await self._cleanup()
             raise VideoCallError(
@@ -1824,35 +1817,6 @@ class VideoCallSession:
             pass
         except Exception:
             _LOGGER.debug("TCP inbound media router error", exc_info=True)
-
-    async def async_open_door_on_ctpp(self, our_addr: str, entrance_addr: str, relay_index: int) -> None:
-        """Open a door by sending 0x1840/0x000D on the active video CTPP channel.
-
-        PCAP-verified: the Android app sends this single message on the existing
-        video CTPP channel — no separate channel open, no 6-step sequence.
-        The device ACKs with 0x1800/0x0000 and the relay activates.
-        """
-        ctpp = self._client.get_channel("CTPP")
-        if ctpp is None or not self._active:
-            raise RuntimeError("No active video CTPP channel")
-        async with self._ctpp_lock:
-            if self._inbound:
-                self._next_counter()
-            else:
-                self._call_counter = advance_call_sequence(self._call_counter)
-            payload = encode_door_open_during_video(
-                our_addr,
-                entrance_addr,
-                self._call_counter,
-                relay_index,
-                callee=self._config.apt_address if self._inbound else None,
-            )
-            await self._client.send_binary(ctpp, payload)
-        _LOGGER.info(
-            "Door open sent on video CTPP (relay=%d, counter=0x%08X)",
-            relay_index,
-            self._call_counter,
-        )
 
     async def _auto_timeout_loop(self) -> None:
         """Expire unattended calls without tearing down an active viewer."""

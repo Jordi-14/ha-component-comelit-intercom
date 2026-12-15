@@ -68,9 +68,6 @@ class IncomingRecovery:
                 self.last_action = "native_call_seen"
                 self.clear()
                 return
-            if not owner.config_entry.options.get("enable_notifications", True):
-                self.last_action = "notifications_disabled"
-                return
             try:
                 self.last_action = await owner.async_refresh_idle_registration()
             except Exception:

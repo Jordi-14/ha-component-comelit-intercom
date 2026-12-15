@@ -31,8 +31,8 @@ import aiohttp
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .device_web import download_latest_backup, login, read_users_cfg
 from .exceptions import TokenExtractionError
-from .token import download_latest_backup, login, read_users_cfg
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -163,10 +163,21 @@ async def _provision(
     slots = parse_user_slots(read_users_cfg(archive))
     if not slots:
         raise TokenExtractionError("Could not read the device user table")
-    target = find_free_slot(slots)
-    _LOGGER.info("Provisioning user %r in free slot %s", name, target.path)
-
-    await _create_user(session, base_url, target, name)
+    owned = [slot for slot in slots if slot.name == name and slot.slot != _RESERVED_SLOT]
+    if len(owned) > 1:
+        raise TokenExtractionError("Several device users match this Home Assistant instance")
+    if owned:
+        target = owned[0]
+        if target.token:
+            if not re.fullmatch(r"[a-fA-F0-9]{32}", target.token):
+                raise TokenExtractionError("The managed device user has an invalid token")
+            return target.token
+        # Resume our named, unfinished user instead of consuming a new slot.
+        await _update_field(session, base_url, target, _FIELD_ENABLED, str(_ENABLED))
+    else:
+        target = find_free_slot(slots)
+        _LOGGER.info("Provisioning Home Assistant identity in free slot %s", target.path)
+        await _create_user(session, base_url, target, name)
     code = await _generate_activation_code(session, base_url, target)
     _LOGGER.debug("Activation code obtained for slot %s", target.path)
 
@@ -293,8 +304,10 @@ async def _redeem_activation_code(host: str, port: int, code: str, description: 
             await client.disconnect()
 
     if response.get("response-code") != 200:
-        raise TokenExtractionError(f"Activation rejected by device: {response.get('response-string', response)}")
+        raise TokenExtractionError(
+            f"Activation rejected by device: {response.get('response-string', 'No reason supplied')}"
+        )
     token = response.get("user-token")
-    if not token:
-        raise TokenExtractionError("Device accepted the activation code but returned no token")
-    return str(token)
+    if not isinstance(token, str) or not re.fullmatch(r"[a-fA-F0-9]{32}", token) or token == "0" * 32:
+        raise TokenExtractionError("Device accepted the activation code but returned no valid token")
+    return token

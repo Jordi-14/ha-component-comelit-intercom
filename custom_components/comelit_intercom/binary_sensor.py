@@ -35,7 +35,7 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     entities: list[BinarySensorEntity] = [ComelitConnectivitySensor(coordinator, entry.entry_id)]
     config = coordinator.device_config
-    if config and config.doors:
+    if config is not None:
         entities.append(ComelitRingingSensor(coordinator, entry.entry_id))
     async_add_entities(entities)
 

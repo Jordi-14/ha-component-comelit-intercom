@@ -192,7 +192,7 @@ class IconaBridgeClient:
         if is_json_body(body):
             _LOGGER.debug("Read JSON body (%d bytes)", len(body))
         else:
-            _LOGGER.debug("Read binary body (%d bytes): %s", len(body), body.hex(" ")[:200])
+            _LOGGER.debug("Read binary body (%d bytes)", len(body))
         return request_id, body
 
     def subscribe_binary(

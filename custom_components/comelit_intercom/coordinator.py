@@ -19,7 +19,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -32,21 +31,19 @@ from .const import (
     CONF_APT_SUBADDRESS,
     CONF_CAMERA_LABEL_1,
     CONF_CAMERA_LABEL_2,
-    CONF_ENABLE_NOTIFICATIONS,
     CONF_MICROPHONE_GAIN,
     CONF_VIDEO_QUALITY,
     DEFAULT_CAMERA_LABEL_1,
     DEFAULT_CAMERA_LABEL_2,
     DEFAULT_MICROPHONE_GAIN,
+    DEFAULT_PROTOCOL_PROFILE,
     DEFAULT_VIDEO_QUALITY,
     DOMAIN,
     GO2RTC_DOMAIN,
-    GO2RTC_FALLBACK_URL,
     MICROPHONE_GAIN_PROFILES,
 )
 from .control import ControlResult, ControlStatus, execute_control
 from .ctpp import _CTR_INCR_BOTH, ctpp_register, ctpp_reregister
-from .door import open_door
 from .exceptions import AuthenticationError, DoorOpenError, VideoCallError
 from .incoming_recovery import IncomingRecovery
 from .models import DeviceConfig, Door, PushEvent
@@ -102,7 +99,7 @@ def go2rtc_endpoint(hass: HomeAssistant) -> tuple[aiohttp.ClientSession, str]:
     """
     config = hass.data.get(GO2RTC_DOMAIN)
     if config is None:
-        return async_get_clientsession(hass), GO2RTC_FALLBACK_URL
+        raise RuntimeError("Configure Home Assistant go2rtc before setting up Comelit")
     return config.session, str(config.url).rstrip("/")
 
 
@@ -236,8 +233,6 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self.clip_recorder = ClipRecorder(self)
         self.visitor_access = VisitorAccess(self)
         self.call_audio = CallAudio(self)
-        self.audio_reoffer = bool(self.config_entry.options.get("audio_reoffer", True))
-        self.frame_acks = bool(self.config_entry.options.get("frame_acks", False))
         self._last_push_probe_at: float | None = None
         self._media_recovery_attempts: list[float] = []
         self._consumer_failures: list[float] = []
@@ -957,6 +952,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
     async def async_setup(self) -> None:
         """Connect, authenticate, fetch config, and register for push."""
+        go2rtc_endpoint(self.hass)
         client = IconaBridgeClient(self.host, self.port)
         await client.connect()
         try:
@@ -977,26 +973,23 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # cam1 and mislabel the display after a restart.
         await self._ensure_route_store_loaded()
 
-        # Start VIP event listener for doorbell ring detection, unless disabled.
+        # Start the core VIP listener for doorbell ring detection.
         # The PUSH channel is one-shot FCM registration; actual call events
         # arrive as binary VIP messages on the CTPP channel.
-        if self.config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True):
-            try:
-                init_ts = await self._open_ctpp_channels(client, self._config)
-                vip = VipEventListener(
-                    client,
-                    self._config,
-                    self._on_push_event,
-                    init_ts=init_ts,
-                    on_inbound_ring=self._on_inbound_ring,
-                    on_call_idle=self._on_call_idle,
-                )
-                await vip.start()
-                self._vip_listener = vip
-            except Exception:
-                _LOGGER.warning("Failed to start VIP event listener", exc_info=True)
-        else:
-            _LOGGER.info("VIP event listener disabled via options")
+        try:
+            init_ts = await self._open_ctpp_channels(client, self._config)
+            vip = VipEventListener(
+                client,
+                self._config,
+                self._on_push_event,
+                init_ts=init_ts,
+                on_inbound_ring=self._on_inbound_ring,
+                on_call_idle=self._on_call_idle,
+            )
+            await vip.start()
+            self._vip_listener = vip
+        except Exception:
+            _LOGGER.warning("Failed to start VIP event listener", exc_info=True)
 
         self._start_keepalive()
 
@@ -1065,21 +1058,20 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self._connected_mono = time.monotonic()
         client.set_disconnect_callback(self._on_client_disconnect)
 
-        if self.config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True):
-            try:
-                init_ts = await self._open_ctpp_channels(client, self._config)
-                vip = VipEventListener(
-                    client,
-                    self._config,
-                    self._on_push_event,
-                    init_ts=init_ts,
-                    on_inbound_ring=self._on_inbound_ring,
-                    on_call_idle=self._on_call_idle,
-                )
-                await vip.start()
-                self._vip_listener = vip
-            except Exception:
-                _LOGGER.warning("Failed to start VIP listener on reconnect", exc_info=True)
+        try:
+            init_ts = await self._open_ctpp_channels(client, self._config)
+            vip = VipEventListener(
+                client,
+                self._config,
+                self._on_push_event,
+                init_ts=init_ts,
+                on_inbound_ring=self._on_inbound_ring,
+                on_call_idle=self._on_call_idle,
+            )
+            await vip.start()
+            self._vip_listener = vip
+        except Exception:
+            _LOGGER.warning("Failed to start VIP listener on reconnect", exc_info=True)
 
         self._start_keepalive()
         self._connection_lost = False
@@ -1373,66 +1365,22 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         )
 
     async def async_open_door(self, door: Door, *, relay: int | None = None) -> None:
-        """Open a door.
-
-        Three paths depending on what CTPP channel is currently open:
-
-        1. Video active — send a single 0x1840/0x000D on the video CTPP channel
-           (PCAP-verified Android app behaviour; no new channel or 6-step sequence).
-        2. VIP listener has CTPP open (notifications ON, no video) — reuse it,
-           fire OPEN_DOOR + CONFIRM directly (~30ms, no init overhead).
-        3. No CTPP open (notifications OFF) — open a transient CTPP channel,
-           run full init, send commands, close channel.
-        """
-        if not self._config or not self._client:
-            raise RuntimeError("Not connected")
+        """Answer an owned ring when needed, then send one matched CTP transaction."""
+        if self._config is None:
+            raise RuntimeError("Not configured")
         if relay is not None:
             door = dataclasses.replace(door, output_index=relay)
-        strategy = self.config_entry.options.get("door_strategy", "auto")
-        if strategy == "transaction" or self._uses_peer_tap(door):
-            await self._async_shared_control(door)
-            return
-        if strategy == "legacy":
-            await self._async_legacy_door(door)
-            return
-        if strategy == "standalone" and self._video_session is not None:
-            await self.async_stop_video()
-        # A ring's passive video may still be starting: wait for it, since the
-        # panel ignores a plain open while it rings.
-        if self._video_session is None and self._ring_recent() and self._video_start_lock.locked():
-            with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(DOOR_RING_VIDEO_WAIT):
-                    await self._video_ready_event.wait()
-        if self._video_session and self._video_session.active:
-            answered_for_door = False
-            if self._pending_inbound_ring is not None and not self._inbound_answered:
-                _LOGGER.info("Door open during an unanswered ring — answering first")
-                answered_for_door = await self.async_answer_inbound(wait_audio=False)
-            our_addr = f"{self._config.apt_address}{self._config.apt_subaddress}"
-            entrance_addr = self._config.caller_address or our_addr
-            await self._video_session.async_open_door_on_ctpp(our_addr, entrance_addr, door.output_index)
-            if answered_for_door:
-                self.config_entry.async_create_background_task(
-                    self.hass, self._hangup_after_door_open(), "comelit-door-hangup"
-                )
-        else:
-            try:
-                await open_door(self.host, self.port, self.token, self._client, self._config, door)
-            except DoorOpenError as err:
-                if isinstance(err.__cause__, AuthenticationError):
-                    self.config_entry.async_start_reauth(self.hass)
-                raise
-
-        self._report_control(
-            ControlResult(
-                ControlStatus.UNCERTAIN,
-                door.apt_address,
-                door.output_index,
-                door.module_index,
-                True,
-                detail="Compatibility command dispatched without matched panel completion",
+        answered_for_door = False
+        if not door.is_actuator and self._pending_inbound_ring is not None and not self._inbound_answered:
+            answered_for_door = await self.async_answer_inbound(wait_audio=False)
+            if not answered_for_door:
+                raise DoorOpenError("The native call did not accept the answer; no door command was sent")
+        answered_session = self._video_session if answered_for_door else None
+        await self._async_shared_control(door)
+        if answered_session is not None:
+            self.config_entry.async_create_background_task(
+                self.hass, self._hangup_after_door_open(answered_session), "comelit-door-hangup"
             )
-        )
 
     def _report_control(self, result: ControlResult) -> None:
         self.last_control_result = result
@@ -1464,79 +1412,6 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             self._report_control(result)
             if result.status == ControlStatus.REFUSED:
                 raise DoorOpenError(f"Panel refused the control (cause {result.cause})")
-
-    def _uses_peer_tap(self, door: Door) -> bool:
-        if not self._config or not self._config.raw:
-            return False
-        actions = self._config.raw.get("vip", {}).get("user-parameters", {}).get("opendoor-actions", [])
-        if isinstance(actions, dict):
-            actions = [actions]
-        return any(
-            isinstance(item, dict)
-            and item.get("action") == "peer"
-            and item.get("apt-address") in (None, "", door.apt_address)
-            and str(item.get("output-index", door.output_index)) == str(door.output_index)
-            for item in actions
-        )
-
-    async def _async_legacy_door(self, door: Door) -> None:
-        """Give single-client panels an exclusive bounded door connection."""
-        from .comelit_client import IconaBridgeClient as LegacyClient
-        from .entity_migration import door_control
-
-        if not hasattr(self, "_door_lock"):
-            self._door_lock = asyncio.Lock()
-        async with asyncio.timeout(90), self._door_lock:
-            watched = bool(self._rtsp_server and self._rtsp_server.client_count)
-            async with self._video_start_lock:
-                await self._async_stop_video_locked()
-                self._cancel_keepalive()
-                if self._vip_listener:
-                    await self._vip_listener.stop()
-                    self._vip_listener = None
-                if self._client:
-                    self._client.set_disconnect_callback(None)
-                    await self._client.disconnect()
-                    self._client = None
-                client = LegacyClient(self.host, self.port)
-                succeeded = False
-                restore_error: Exception | None = None
-                try:
-                    async with asyncio.timeout(60):
-                        await client.connect()
-                        if await client.authenticate(self.token) != 200:
-                            raise AuthenticationError("Door authentication failed")
-                        assert self._config is not None and self._config.raw is not None
-                        vip = self._config.raw["vip"]
-                        if door.is_actuator:
-                            await client.open_actuator(vip, door_control(door))
-                        else:
-                            await client.open_door(vip, door_control(door))
-                        succeeded = True
-                finally:
-                    await client.shutdown()
-                    if not self._shutting_down:
-                        try:
-                            await self._reconnect()
-                        except Exception as err:
-                            restore_error = err
-            if succeeded:
-                self._report_control(
-                    ControlResult(
-                        ControlStatus.UNCERTAIN,
-                        door.apt_address,
-                        door.output_index,
-                        door.module_index,
-                        True,
-                        detail="Legacy command sent; no matched completion",
-                    )
-                )
-            if restore_error is not None:
-                raise DoorOpenError(
-                    "Door command sent, but the Comelit connection could not be restored"
-                ) from restore_error
-            if watched and not self._shutting_down and not self._video_stopped_by_user:
-                await self.async_start_video(by_user=True)
 
     async def async_start_video(  # noqa: C901
         self,
@@ -1678,12 +1553,10 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 self._config,
                 auto_timeout=auto_timeout,
                 video_quality=self.config_entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
-                protocol_profile=self.config_entry.options.get("protocol_profile", "6741w"),
+                protocol_profile=self.config_entry.options.get("protocol_profile", DEFAULT_PROTOCOL_PROFILE),
                 selector_handshake=force_restart or (not identify_route and entrance_address is None),
                 entrance_address=entrance_address,
                 enable_audio=enable_audio,
-                audio_reoffer=getattr(self, "audio_reoffer", True),
-                frame_acks=getattr(self, "frame_acks", False),
                 registration_ack_ts=(self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF if self._ctpp_init_ts else 0,
                 on_ctpp_init=self._remember_ctpp_init,
                 rtsp_server=self._rtsp_server,
@@ -1734,7 +1607,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                     self._rtsp_server.mark_ready()
                 await self._notify_video_state_change()
                 return session
-            except Exception:
+            except BaseException:
                 await self._ensure_vip_listener()
                 raise
 
@@ -1994,8 +1867,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 self._config,
                 auto_timeout=True,
                 video_quality=self.config_entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
-                protocol_profile=self.config_entry.options.get("protocol_profile", "6741w"),
-                frame_acks=getattr(self, "frame_acks", False),
+                protocol_profile=self.config_entry.options.get("protocol_profile", DEFAULT_PROTOCOL_PROFILE),
                 registration_ack_ts=(self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF if self._ctpp_init_ts else 0,
                 on_ctpp_init=self._remember_ctpp_init,
                 rtsp_server=self._rtsp_server,
@@ -2013,6 +1885,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                     await session.stop(reason="stopped during inbound startup")
                     await self._ensure_vip_listener()
                     return
+            except asyncio.CancelledError:
+                await self._ensure_vip_listener()
+                raise
             except Exception:
                 _LOGGER.warning("Inbound call answer failed", exc_info=True)
                 # This path fires its own missed_call — clear the ring
@@ -2077,13 +1952,15 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """True when a ring arrived within the missed-call window."""
         return self._last_ring_mono is not None and time.monotonic() - self._last_ring_mono <= MISSED_CALL_WINDOW
 
-    async def _hangup_after_door_open(self) -> None:
+    async def _hangup_after_door_open(self, session: VideoCallSession) -> None:
         """Hang up a call answered only to open the door, unless someone is watching."""
         await asyncio.sleep(DOOR_ANSWER_HANGUP_DELAY)
+        if self._video_session is not session:
+            return
         if self._rtsp_server is not None and self._rtsp_server.client_count > 0:
             _LOGGER.debug("Door opened in an answered ring; camera is watched — keeping the call")
             return
-        self.request_video_stop()
+        self.request_video_stop(by_user=False)
         await self.async_stop_video()
 
     async def async_answer_inbound(self, wait_audio: bool = True) -> bool:
@@ -2127,7 +2004,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             _LOGGER.info("Ring answered by another receiver")
             self._pending_inbound_ring = None
             self._last_ring_mono = None
-        self.request_video_stop()
+        self.request_video_stop(by_user=False)
         self.config_entry.async_create_background_task(
             self.hass, self._stop_after_release(session), "comelit-inbound-released"
         )
@@ -2155,8 +2032,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """Register our RTSP stream with go2rtc, enabling backchannel support.
 
         Talks to HA's own go2rtc (see `go2rtc_endpoint`).  Failures are
-        logged at debug level and do not block setup — the integration still
-        works without go2rtc (RTSP/HLS only, no WebRTC).
+        surfaced during setup, so a loaded entry never conceals a missing
+        required WebRTC backend.
         """
         if not self._rtsp_url:
             return
@@ -2165,27 +2042,13 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # `Require: ...backchannel` header on DESCRIBE; the old #backchannel=1
         # source flag is unnecessary with that negotiation in place.
         src = self._rtsp_url
-        try:
-            session, base_url = go2rtc_endpoint(self.hass)
-            async with session.put(
-                f"{base_url}/api/streams",
-                params={"name": name, "src": src},
-                timeout=aiohttp.ClientTimeout(total=5),
-            ) as resp:
-                if resp.status >= 400:
-                    # e.g. 401 when go2rtc's API has auth configured — a
-                    # static entry in go2rtc.yaml then has to provide the
-                    # stream; say so instead of logging false success.
-                    _LOGGER.warning(
-                        "go2rtc stream registration failed (HTTP %d) — add a static entry '%s: %s' to go2rtc.yaml",
-                        resp.status,
-                        name,
-                        src,
-                    )
-                else:
-                    _LOGGER.debug("Registered go2rtc stream: %s -> %s", name, src)
-        except Exception:
-            _LOGGER.debug("go2rtc unavailable — backchannel inactive (RTSP/HLS still works)", exc_info=True)
+        session, base_url = go2rtc_endpoint(self.hass)
+        async with session.put(
+            f"{base_url}/api/streams", params={"name": name, "src": src}, timeout=aiohttp.ClientTimeout(total=5)
+        ) as response:
+            if response.status >= 400:
+                raise RuntimeError(f"Home Assistant go2rtc rejected stream registration (HTTP {response.status})")
+        _LOGGER.debug("Registered intercom stream in Home Assistant go2rtc")
 
     async def _deregister_go2rtc_stream(self) -> None:
         """Remove our stream registration from go2rtc on shutdown."""
@@ -2210,10 +2073,13 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """Return True if the user explicitly stopped video (not CALL_END)."""
         return self._video_stopped_by_user
 
-    def request_video_stop(self) -> None:
-        """Mark that the user explicitly requested video to stop."""
+    def request_video_stop(self, *, by_user: bool = True) -> None:
+        """Suppress stale media work; explicit Stop also disarms visitor access."""
         if access := getattr(self, "visitor_access", None):
-            access.cancel()
+            if by_user:
+                access.cancel()
+            else:
+                access.cancel_pending()
         self._video_stopped_by_user = True
         self._video_stop_generation = getattr(self, "_video_stop_generation", 0) + 1
         recovery = getattr(self, "incoming_recovery", None)
@@ -2224,8 +2090,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """Start the keepalive and registration-lease tasks (cancels previous ones)."""
         self._cancel_keepalive()
         self._keepalive_task = asyncio.create_task(self._keepalive_loop())
-        if self.config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True):
-            self._lease_task = asyncio.create_task(self._lease_loop())
+        self._lease_task = asyncio.create_task(self._lease_loop())
 
     def _cancel_keepalive(self) -> None:
         """Cancel the keepalive and lease tasks if running."""
@@ -2346,15 +2211,13 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         return "reregistered"
 
     async def _ensure_vip_listener(self) -> None:
-        """Start VIP listener if enabled and not already running.
+        """Restore the core VIP listener when it is not already running.
 
         An open channel can still be in the previous call's state. Register
         again before returning it to notification duty, and give the new
         listener the same timestamp used by that registration.
         """
         if self._shutting_down or not self._config or not self._client:
-            return
-        if not self.config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True):
             return
         if self._vip_listener and self._vip_listener.is_running:
             return
@@ -2489,8 +2352,6 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         Without the listener there are no rings, and the lease loop pauses too
         (it waits for an idle listener), so nothing else would restore it.
         """
-        if not self.config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True):
-            return
         if self._vip_listener is not None or self._video_start_lock.locked() or not self._client or not self._config:
             return
         session = self._video_session

@@ -65,7 +65,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
             ),
             "media_recovery_attempts": len(coordinator._media_recovery_attempts),
         },
-        "optional_features": {
+        "capabilities": {
             "native_entrance_count": len(coordinator.device_config.entrances) if coordinator.device_config else 0,
             "clip_active": coordinator.clip_recorder.active,
             "clip_result": coordinator.clip_recorder.last_result,

@@ -178,17 +178,6 @@ def test_unread_media_is_visible_in_channel_diagnostics():
     assert client.unrouted_binary_frames == 1
 
 
-@pytest.mark.asyncio
-async def test_audio_reoffer_can_be_disabled_for_comparison():
-    client = MagicMock(send_binary=AsyncMock())
-    session = VideoCallSession(client, DeviceConfig(apt_address="SB000001", apt_subaddress=1), audio_reoffer=False)
-    session._call_counter = 0x010082AB
-    with patch.object(session, "_start_outbound_audio"):
-        await session._send_answer_sequence(client, MagicMock(), "SB0000011", "SB100001", "SB000001", 0, 0x1234)
-    assert client.send_binary.await_count == 1
-    assert parse_ctp_packet(client.send_binary.await_args.args[1]).opcode == 0x70
-
-
 def test_protocol_trace_contains_metadata_without_payload_or_addresses():
     from custom_components.comelit_intercom.channels import Channel, ChannelType
     from custom_components.comelit_intercom.client import IconaBridgeClient

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import aiohttp
 import probatio as vol
-from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.camera import Camera, CameraEntityCapabilities, CameraEntityFeature
 from homeassistant.components.camera.webrtc import (
     WebRTCAnswer,
     WebRTCCandidate,
@@ -27,13 +27,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from .video_call import VideoCallSession
-
-try:  # HA 2026.11+: lets the built-in camera dialog offer a microphone
-    from homeassistant.components.camera import (  # type: ignore[attr-defined,unused-ignore]
-        CameraEntityCapabilities,
-    )
-except ImportError:  # pragma: no cover - older Home Assistant
-    CameraEntityCapabilities = None  # type: ignore[assignment,misc,unused-ignore]
 
 from .camera_utils import get_rtsp_url
 from .const import CONF_MICROPHONE_GAIN, DEFAULT_MICROPHONE_GAIN, DOMAIN, MANUFACTURER, MICROPHONE_GAIN_PROFILES
@@ -75,12 +68,11 @@ async def async_setup_entry(
     # Add intercom camera if there are doors (i.e. the device has an intercom)
     if config is not None:
         entities.append(ComelitIntercomCamera(coordinator, entry.entry_id))
-        if entry.options.get("native_entrances", False):
-            entities.extend(
-                ComelitIntercomCamera(coordinator, entry.entry_id, entrance.address, entrance.name)
-                for entrance in config.entrances
-                if entrance.address != config.caller_address
-            )
+        entities.extend(
+            ComelitIntercomCamera(coordinator, entry.entry_id, entrance.address, entrance.name)
+            for entrance in config.entrances
+            if entrance.address != config.caller_address
+        )
         entity_platform.async_get_current_platform().async_register_entity_service(
             "set_microphone_gain", {vol.Required("gain"): vol.In(MICROPHONE_GAIN_PROFILES)}, "async_set_microphone_gain"
         )
@@ -162,8 +154,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         # more-info dialog show a mic (WebRTC only, behind the Labs
         # "two-way audio" preview).  The panel only plays it once the call
         # is answered (Answer doorbell button / an answered ring).
-        if CameraEntityCapabilities is not None:
-            self._attr_camera_entity_capabilities = CameraEntityCapabilities(two_way_audio=True)
+        self._attr_camera_entity_capabilities = CameraEntityCapabilities(two_way_audio=True)
         self._remove_push_cb: Callable[[], None] | None = None
         self._remove_stop_video_cb: Callable[[], None] | None = None
         self._remove_state_cb: Callable[[], None] | None = None
@@ -569,7 +560,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
             self._schedule_stream_idle_hangup()
             return
         _LOGGER.debug("Last WebRTC viewer left — ending intercom call")
-        self.coordinator.request_video_stop()
+        self.coordinator.request_video_stop(by_user=False)
         await self.coordinator.async_stop_video()
 
     def _schedule_stream_idle_hangup(self) -> None:
@@ -609,7 +600,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         if self._webrtc_sessions or self._pending_candidates or self.coordinator.inbound_ring_pending:
             return
         _LOGGER.debug("No RTSP clients left — ending intercom call started for stream consumer")
-        self.coordinator.request_video_stop()
+        self.coordinator.request_video_stop(by_user=False)
         await self.coordinator.async_stop_video()
 
     def _on_push(self, event: PushEvent) -> None:

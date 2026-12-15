@@ -11,7 +11,6 @@ from custom_components.comelit_intercom.client import IconaBridgeClient
 from custom_components.comelit_intercom.control import ControlStatus, control_body, execute_control
 from custom_components.comelit_intercom.ctp import build_ctp_packet, parse_ctp_packet, peer_connection_id
 from custom_components.comelit_intercom.models import Door
-from custom_components.comelit_intercom.protocol import encode_actuator_init
 
 SOURCE = "SB0000017"
 TARGET = "SB100001"
@@ -136,9 +135,6 @@ async def test_displaced_control_does_not_close_the_incoming_ring():
 def test_actuator_parameters_are_independent_of_subaddress(module, output):
     actuator = Door(0, 0, "Actuator", "SBIO0255", output, is_actuator=True, module_index=module)
     assert control_body(actuator) == struct.pack(">HBB", 0x20, module, output)
-    # Verify the retained compatibility encoder too, not just the new transport.
-    packet = encode_actuator_init("SB000001", output, "SBIO0255", module)
-    assert packet[8:12] == bytes([0, 0x20, module, output])
 
 
 @pytest.mark.parametrize("module,output", [(-1, 1), (256, 1), (2, 256)])

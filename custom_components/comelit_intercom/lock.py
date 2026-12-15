@@ -1,10 +1,4 @@
-"""Lock entities for Comelit doors and actuators.
-
-These coexist with the door buttons rather than replacing them: existing
-automations and the Lovelace cards drive the buttons, and the buttons carry
-the stop-video-after-open behaviour.  Locks add the semantics HomeKit, voice
-assistants, and the lock card expect.
-"""
+"""Momentary door and actuator release through standard Home Assistant lock actions."""
 
 from __future__ import annotations
 
@@ -16,6 +10,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import ComelitLocalConfigEntry, ComelitLocalCoordinator
 from .entity import ComelitEntity
+from .identity import door_unique_id
 from .models import Door
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,7 +52,7 @@ class ComelitDoorLock(ComelitEntity, LockEntity):
         """Initialize the door lock entity."""
         super().__init__(coordinator, entry_id)
         self._door = door
-        self._attr_unique_id = f"{entry_id}_lock_{door.index}"
+        self._attr_unique_id = f"{door_unique_id(coordinator.config_entry.unique_id or coordinator.host, door)}_lock"
         self._attr_name = door.name
 
     @property
@@ -71,7 +66,7 @@ class ComelitDoorLock(ComelitEntity, LockEntity):
         config = self.coordinator.device_config
         if config is None:
             return False
-        return any(d.index == self._door.index for d in config.doors)
+        return any(door_unique_id("", door) == door_unique_id("", self._door) for door in config.doors)
 
     async def async_lock(self, **kwargs: object) -> None:
         """No-op — the relay is momentary and re-locks itself."""

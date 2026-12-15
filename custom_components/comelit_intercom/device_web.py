@@ -1,4 +1,4 @@
-"""Token extraction from the device's HTTP backup archive.
+"""Device web authentication and bounded user-table backup reads.
 
 Based on https://github.com/nicolas-fricke/ha-component-comelit-intercom
 """
@@ -12,52 +12,23 @@ import logging
 import re
 import tarfile
 from pathlib import PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 import aiohttp
-from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .exceptions import TokenExtractionError
 
 _LOGGER = logging.getLogger(__name__)
 
-TOKEN_PATTERN = re.compile(r'9:4:"([a-f0-9]{32})"', re.IGNORECASE)
 
 _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=60, connect=10)
 MAX_BACKUP_BYTES = 16 * 1024 * 1024
 MAX_EXPANDED_BYTES = 64 * 1024 * 1024
 MAX_USERS_BYTES = 4 * 1024 * 1024
 MAX_MEMBERS = 1000
-
-
-async def extract_token(
-    host: str,
-    password: str | None = None,
-    http_port: int = 8080,
-    hass: HomeAssistant | None = None,
-) -> str | None:
-    """Extract the 32-char hex authentication token from the device backup.
-
-    The Comelit web interface uses IP-based sessions — once we authenticate
-    from an IP address, all subsequent requests from that IP are authorized.
-    """
-    if password is None:
-        password = "comelit"
-    base_url = f"http://{host}:{http_port}"
-
-    if hass is not None:
-        session = async_get_clientsession(hass)
-        return await _do_extract(session, base_url, password)
-
-    async with aiohttp.ClientSession(timeout=_REQUEST_TIMEOUT) as session:
-        return await _do_extract(session, base_url, password)
-
-
-async def _do_extract(session: aiohttp.ClientSession, base_url: str, password: str) -> str | None:
-    """Run the extraction steps against the given session."""
-    await login(session, base_url, password)
-    archive_data = await download_latest_backup(session, base_url)
-    return _parse_token_from_archive(archive_data)
 
 
 async def login(session: aiohttp.ClientSession, base_url: str, password: str) -> None:
@@ -100,8 +71,8 @@ async def download_latest_backup(session: aiohttp.ClientSession, base_url: str) 
         timeout=_REQUEST_TIMEOUT,
     ) as resp:
         create_response = await resp.text()
-        if "Backup successfully created" not in create_response:
-            _LOGGER.error("Backup creation failed: %s", create_response)
+        if resp.status != 200 or "Backup successfully created" not in create_response:
+            _LOGGER.error("Device backup creation failed (HTTP %d)", resp.status)
             raise TokenExtractionError("Backup creation failed")
 
     # Wait for the device to finish creating the backup file
@@ -115,9 +86,9 @@ async def download_latest_backup(session: aiohttp.ClientSession, base_url: str) 
 
     backup_files = re.findall(r"([0-9]+\.tar\.gz)", html)
     if not backup_files:
-        raise TokenExtractionError(f"No backup files found on device. Page content (first 500 chars): {html[:500]}")
+        raise TokenExtractionError("Device returned no configuration backup files")
 
-    backup_files.sort()
+    backup_files.sort(key=lambda name: int(name.split(".", 1)[0]))
     latest_backup = backup_files[-1]
     _LOGGER.debug("Using latest backup: %s", latest_backup)
 
@@ -135,7 +106,7 @@ async def download_latest_backup(session: aiohttp.ClientSession, base_url: str) 
     return bytes(archive_data)
 
 
-def _user_configs(archive_data: bytes) -> list[str]:
+def _iter_user_configs(archive_data: bytes) -> Iterator[str]:
     """Read exact users.cfg files with bounded outer and nested decompression."""
     if len(archive_data) > MAX_BACKUP_BYTES:
         raise TokenExtractionError("Backup exceeds the size limit")
@@ -144,7 +115,6 @@ def _user_configs(archive_data: bytes) -> list[str]:
             expanded = compressed.read(MAX_EXPANDED_BYTES + 1)
         if len(expanded) > MAX_EXPANDED_BYTES:
             raise TokenExtractionError("Backup expands beyond the size limit")
-        configs = []
         with tarfile.open(fileobj=io.BytesIO(expanded), mode="r:") as tar:
             for index, member in enumerate(tar):
                 if index >= MAX_MEMBERS:
@@ -163,24 +133,14 @@ def _user_configs(archive_data: bytes) -> list[str]:
                         raw = nested.read(MAX_USERS_BYTES + 1)
                 if len(raw) > MAX_USERS_BYTES:
                     raise TokenExtractionError("users.cfg expands beyond the size limit")
-                configs.append(raw.decode("utf-8", errors="replace"))
-        return configs
+                yield raw.decode("utf-8", errors="replace")
     except (tarfile.TarError, OSError, EOFError) as err:
         raise TokenExtractionError("Failed to read backup archive") from err
 
 
 def read_users_cfg(archive_data: bytes) -> str:
     """Return the bounded user table used when provisioning a dedicated identity."""
-    for config in _user_configs(archive_data):
+    for config in _iter_user_configs(archive_data):
         if "mspUsersMap" in config:
             return config
     raise TokenExtractionError("users.cfg with user slots not found in backup archive")
-
-
-def _parse_token_from_archive(archive_data: bytes) -> str | None:
-    """Find a nonzero token in an exact users.cfg member without logging it."""
-    for config in _user_configs(archive_data):
-        for token in TOKEN_PATTERN.findall(config):
-            if token != "0" * 32:
-                return str(token)
-    raise TokenExtractionError("No token found; valid users.cfg not found or contains no usable token")

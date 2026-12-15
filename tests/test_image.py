@@ -55,7 +55,7 @@ class TestAsyncSetupEntry:
         assert added[0].unique_id == "test_entry_last_ring_image"
 
     @pytest.mark.asyncio
-    async def test_skips_when_no_doors(self):
+    async def test_ring_image_exists_without_discovered_relays(self):
         coordinator = _make_coordinator(doors=False)
         entry = MagicMock()
         entry.runtime_data = coordinator
@@ -63,7 +63,7 @@ class TestAsyncSetupEntry:
 
         await async_setup_entry(MagicMock(), entry, lambda entities: added.extend(entities))
 
-        assert added == []
+        assert len(added) == 1
 
     @pytest.mark.asyncio
     async def test_skips_when_no_config(self):

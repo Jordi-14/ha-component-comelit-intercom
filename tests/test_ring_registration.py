@@ -77,18 +77,19 @@ class TestAckWord:
 
 
 class TestEncodeCtppInitLocalId:
-    def test_default_keeps_fixed_18c2(self):
+    def test_register_body_uses_the_header_connection(self):
         payload = encode_ctpp_init(APT, SUB, 0x11223344)
-        assert payload[8:12] == b"\x00\x40\x18\xc2"
+        assert payload[8:12] == b"\x00\x40\x44\x33"
 
     def test_local_id_written_little_endian(self):
-        payload = encode_ctpp_init(APT, SUB, 0x11223344, local_id=0x3344)
+        payload = encode_ctpp_init(APT, SUB, 0x11223344)
         # header conn id bytes (2-3) and REGISTER local id agree
         assert payload[2:4] == b"\x44\x33"
         assert payload[8:12] == b"\x00\x40\x44\x33"
 
-    def test_same_length_as_legacy(self):
-        assert len(encode_ctpp_init(APT, SUB, 1, local_id=1)) == len(encode_ctpp_init(APT, SUB, 1))
+    def test_register_connection_changes_with_the_header(self):
+        a, b = encode_ctpp_init(APT, SUB, 1), encode_ctpp_init(APT, SUB, 2)
+        assert a[2:4] != b[2:4] and a[10:12] != b[10:12]
 
 
 # ---------------------------------------------------------------------------
@@ -392,12 +393,11 @@ class TestListenerRepair:
         ensure.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_notifications_off_never_repairs(self):
+    async def test_core_listener_is_always_repaired(self):
         coord = _coordinator()
-        coord.config_entry.options = {"enable_notifications": False}
         with patch.object(coord, "_ensure_vip_listener", new_callable=AsyncMock) as ensure:
             await coord._repair_vip_listener()
-        ensure.assert_not_awaited()
+        ensure.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_health_check_runs_the_repair(self):

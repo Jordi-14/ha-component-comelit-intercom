@@ -13,7 +13,6 @@ comelit-client and the community. The beta adapts these pinned sources:
 - [reydecopas/comelit-man](https://github.com/reydecopas/comelit-man/tree/698e57c9fc64b1fd104ee08b2a0714cd0dc9dfe7): Apache-2.0: camera selection and route verification.
 - [superkekko/comelit-man-updated](https://github.com/superkekko/comelit-man-updated/tree/ca6a5bf07e621ca389c1cd86f08847a1da09474e): Apache-2.0: snapshot frame selection.
 - [jfmlima/comelit-vip](https://github.com/jfmlima/comelit-vip/tree/787d1af6699369f6282eccf478240b369a7d68ab): MIT: pure CTP packet codec.
-- [lumor77/ha-component-comelit-intercom](https://github.com/lumor77/ha-component-comelit-intercom/tree/def491986cae94d03ff99265ef7c148d36db76a5): GPL-3.0: retained 1456S TAP compatibility encoder.
 - [frenck/ha-component-comelit-intercom](https://github.com/frenck/ha-component-comelit-intercom/tree/a99e97da47f41e105bd917bf75aac463b50f5f33): GPL-3.0: local brand assets.
 - [NunoFilipeSantos/ha-component-comelit-intercom](https://github.com/NunoFilipeSantos/ha-component-comelit-intercom/tree/1ac7ff6c0e0b7e2e60089582ae535ee2d7230b84): GPL-3.0: ring-only event/shared-panel design adapted to the new core.
 
@@ -50,7 +49,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The b7 optional features were independently implemented and cross-checked against:
+Additional capabilities were independently implemented and cross-checked against:
 
 - [MaxRink/comelit-vip](https://github.com/MaxRink/comelit-vip/tree/14e39f6c59a8d622d6212bcb0a7fe7d1e928d23f), MIT (Jorge Lima notice above): Home Assistant Assist satellite interface and G.711-to-pipeline audio pattern.
 - mmattia09/homeassistant-comelit (MIT, revision above): per-entrance camera ownership and finite ring clips.

@@ -78,12 +78,6 @@
       },
       "ring_video": {
         "name": "Video on ring"
-      },
-      "audio_recovery": {
-        "name": "Audio recovery"
-      },
-      "frame_acks": {
-        "name": "Frame acknowledgments (experimental)"
       }
     },
     "number": {
@@ -102,28 +96,20 @@
       "init": {
         "title": "Comelit Intercom Options",
         "data": {
-          "enable_notifications": "Enable doorbell notifications",
           "video_quality": "Video quality",
           "microphone_gain": "Microphone amplification (phone to entrance)",
-          "door_strategy": "Door control method",
           "ring_video": "Start passive video when ringing",
           "shared_panel_mode": "Shared panel mode",
           "multi_entrance": "Enable camera/door selector controls",
           "protocol_profile": "Answer protocol profile",
-          "audio_reoffer": "Audio recovery (new manual calls)",
           "incoming_call_sensor": "External doorbell sensor (optional)",
-          "native_entrances": "Separate cameras for native ViP entrance addresses",
           "record_on_ring": "Record a finite clip on a native ring (starts passive video)",
           "record_audio": "Include audio in automatic ring clips",
-          "ring_clip_duration": "Ring clip duration (1–120 seconds)",
-          "enable_assist": "Enable Assist on already answered native calls",
-          "allow_auto_open": "Allow explicitly armed, expiring automatic opening"
+          "ring_clip_duration": "Ring clip duration (1–120 seconds)"
         },
         "data_description": {
-          "enable_notifications": "Receive doorbell ring and missed call events from the intercom",
           "video_quality": "Compatible preserves existing resolutions. Maximum requests 1024x608 at 25 fps (reported by the Comelit app for MT-6741W); actual output depends on panel/firmware. Return to Compatible if video stops.",
           "microphone_gain": "Boost only the microphone sent to the entrance. Original preserves the signal; +6 dB doubles its amplitude. Reduce the gain if speech distorts.",
-          "door_strategy": "Use transaction for matched panel outcomes, legacy for the dedicated compatibility connection.",
           "protocol_profile": "6741W uses the captured short answer; 6701W uses its padded SETUP_ACK."
         }
       }
@@ -133,15 +119,14 @@
     "step": {
       "user": {
         "title": "Comelit Intercom",
-        "description": "Connect to your Comelit 6701W intercom locally.",
+        "description": "Enter an existing dedicated-user token, or leave it empty and supply the device web password. Home Assistant manages its own device user and reuses it on retries. Other device users are left alone.",
         "data": {
           "name": "Name",
           "host": "Host",
           "port": "ICONA Bridge port",
           "http_port": "HTTP port",
-          "token": "Authentication token (32-char hex)",
-          "password": "Device password (to auto-extract token)",
-          "create_dedicated_user": "Create a dedicated user on the device"
+          "token": "Existing dedicated-user token (leave empty to manage a Home Assistant user)",
+          "password": "Device web password (used to manage a dedicated Home Assistant user)"
         },
         "data_description": {
           "name": "Friendly name for this intercom (leave empty to use the host IP)",
@@ -149,16 +134,15 @@
           "port": "TCP port for ICONA Bridge protocol (default: 64100)",
           "http_port": "HTTP port for device web interface (default: 8080)",
           "token": "Leave empty to auto-extract from device using password",
-          "password": "Only needed if token is not provided",
-          "create_dedicated_user": "Creates a new app user on the intercom and mints its own token, so Home Assistant does not share an identity with a phone. Leave off to reuse a token from the device backup."
+          "password": "Only needed if token is not provided"
         }
       },
       "dhcp_confirm": {
         "title": "Comelit device found",
-        "description": "A Comelit device was discovered at {host}. Enter credentials to complete setup.",
+        "description": "Enter an existing dedicated-user token, or leave it empty and supply the device web password. Home Assistant manages its own device user and reuses it on retries. Other device users are left alone.",
         "data": {
-          "token": "Authentication token (32-char hex)",
-          "password": "Device password (to auto-extract token)"
+          "token": "Existing dedicated-user token (leave empty to manage a Home Assistant user)",
+          "password": "Device web password (used to manage a dedicated Home Assistant user)"
         },
         "data_description": {
           "token": "Leave empty to auto-extract using the device password",
@@ -167,10 +151,10 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate Comelit Intercom",
-        "description": "Authentication failed. Enter a new token or password to reconnect.",
+        "description": "Enter an existing dedicated-user token, or leave it empty and supply the device web password. Home Assistant manages its own device user and reuses it on retries. Other device users are left alone.",
         "data": {
-          "token": "Authentication token (32-char hex)",
-          "password": "Device password (to auto-extract token)"
+          "token": "Existing dedicated-user token (leave empty to manage a Home Assistant user)",
+          "password": "Device web password (used to manage a dedicated Home Assistant user)"
         },
         "data_description": {
           "token": "Leave empty to auto-extract from device using password",
@@ -183,8 +167,8 @@
           "host": "Host",
           "port": "ICONA Bridge port",
           "http_port": "HTTP port",
-          "token": "Authentication token (32-char hex)",
-          "password": "Device password (to auto-extract token)"
+          "token": "Existing dedicated-user token (leave empty to manage a Home Assistant user)",
+          "password": "Device web password (used to manage a dedicated Home Assistant user)"
         },
         "data_description": {
           "host": "IP address of your Comelit device",
@@ -192,15 +176,16 @@
           "http_port": "HTTP port for device web interface (default: 8080)",
           "token": "Leave empty to auto-extract from device using password",
           "password": "Only needed if token is not provided"
-        }
+        },
+        "description": "Enter an existing dedicated-user token, or leave it empty and supply the device web password. Home Assistant manages its own device user and reuses it on retries. Other device users are left alone."
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to the device",
       "invalid_auth": "Authentication failed — check token or password",
-      "token_extraction_failed": "Could not extract token from device backup",
       "unknown": "Unexpected error",
-      "provisioning_failed": "Could not create a dedicated user on the device. Check the web password, or free a user slot in the device web interface."
+      "provisioning_failed": "Could not create a dedicated user on the device. Check the web password, or free a user slot in the device web interface.",
+      "invalid_device": "The device did not return a usable ViP apartment configuration."
     },
     "abort": {
       "already_configured": "Device is already configured",
@@ -231,6 +216,9 @@
     },
     "media_budget_exhausted": {
       "message": "Automatic media recovery paused after repeated failures. Use Start video for a deliberate new attempt, or wait five minutes."
+    },
+    "video_no_entrance": {
+      "message": "No native entrance address is configured on the intercom. Incoming calls can still be handled; no manual call was placed."
     }
   },
   "issues": {

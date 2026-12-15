@@ -132,7 +132,12 @@ def _make_coordinator(*, with_client: bool = False) -> ComelitLocalCoordinator:
     hass = MagicMock()
     # get_go2rtc() reads hass.data; an empty dict selects the legacy fallback
     # instead of returning a MagicMock "managed" config.
-    hass.data = {}
+    response = MagicMock(status=200)
+    transport = MagicMock()
+    transport.__aenter__ = AsyncMock(return_value=response)
+    transport.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock(put=MagicMock(return_value=transport), delete=MagicMock(return_value=transport))
+    hass.data = {"go2rtc": MagicMock(session=session, url="http://127.0.0.1:1984")}
     coordinator = ComelitLocalCoordinator.__new__(ComelitLocalCoordinator)
     coordinator.hass = hass
     coordinator.host = "127.0.0.1"
@@ -488,101 +493,6 @@ class TestCallbackRegistration:
 # ---------------------------------------------------------------------------
 # async_open_door dispatch
 # ---------------------------------------------------------------------------
-
-
-class TestAsyncOpenDoor:
-    @pytest.mark.asyncio
-    async def test_tears_down_video_before_the_strike(self):
-        """The proven strike needs no active call, so video is stopped first."""
-        coord = _make_coordinator(with_client=True)
-        coord.config_entry.options["door_strategy"] = "standalone"
-        door = MagicMock()
-        door.output_index = 0
-
-        session = MagicMock()
-        session.active = True
-        coord._video_session = session
-        coord.async_stop_video = AsyncMock(side_effect=lambda: setattr(coord, "_video_session", None))
-
-        with patch(
-            "custom_components.comelit_intercom.coordinator.open_door",
-            new_callable=AsyncMock,
-        ) as mock_open_door:
-            await coord.async_open_door(door)
-
-        coord.async_stop_video.assert_awaited_once()
-        mock_open_door.assert_awaited_once_with(coord.host, coord.port, coord.token, coord._client, coord._config, door)
-
-    @pytest.mark.asyncio
-    async def test_uses_open_door_when_no_video_session(self):
-        """async_open_door delegates to open_door with host/port/token/client/config/door."""
-        coord = _make_coordinator(with_client=True)
-        door = MagicMock()
-
-        with patch(
-            "custom_components.comelit_intercom.coordinator.open_door",
-            new_callable=AsyncMock,
-        ) as mock_open_door:
-            await coord.async_open_door(door)
-
-        mock_open_door.assert_awaited_once_with(coord.host, coord.port, coord.token, coord._client, coord._config, door)
-
-    @pytest.mark.asyncio
-    async def test_raises_when_not_connected(self):
-        """async_open_door raises RuntimeError when client is None."""
-        coord = _make_coordinator()
-        coord._client = None
-        door = MagicMock()
-
-        with pytest.raises(RuntimeError, match="Not connected"):
-            await coord.async_open_door(door)
-
-    @pytest.mark.asyncio
-    async def test_door_open_error_triggers_reauth_when_auth_cause(self):
-        """async_open_door calls async_start_reauth when DoorOpenError has AuthenticationError cause."""
-        from custom_components.comelit_intercom.exceptions import AuthenticationError, DoorOpenError
-
-        coord = _make_coordinator(with_client=True)
-        door = MagicMock()
-
-        auth_err = AuthenticationError("expired token")
-        door_err = DoorOpenError("door failed")
-        door_err.__cause__ = auth_err
-
-        with (
-            patch(
-                "custom_components.comelit_intercom.coordinator.open_door",
-                new_callable=AsyncMock,
-                side_effect=door_err,
-            ),
-            pytest.raises(DoorOpenError),
-        ):
-            await coord.async_open_door(door)
-
-        coord.config_entry.async_start_reauth.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_door_open_error_no_reauth_when_not_auth_cause(self):
-        """DoorOpenError without AuthenticationError cause does not trigger reauth."""
-        from custom_components.comelit_intercom.exceptions import DoorOpenError
-
-        coord = _make_coordinator(with_client=True)
-        door = MagicMock()
-
-        door_err = DoorOpenError("generic failure")
-        door_err.__cause__ = OSError("network error")
-
-        with (
-            patch(
-                "custom_components.comelit_intercom.coordinator.open_door",
-                new_callable=AsyncMock,
-                side_effect=door_err,
-            ),
-            pytest.raises(DoorOpenError),
-        ):
-            await coord.async_open_door(door)
-
-        coord.config_entry.async_start_reauth.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1432,7 +1342,7 @@ class TestGo2RtcRegistration:
         assert "comelit_intercom_" in params["name"]
 
     @pytest.mark.asyncio
-    async def test_register_warns_on_http_error(self):
+    async def test_register_rejects_http_error(self):
         """A 401/4xx logs a warning instead of reporting false success."""
         coord = _make_coordinator()
         coord._rtsp_url = "rtsp://127.0.0.1:8557/intercom"
@@ -1445,12 +1355,13 @@ class TestGo2RtcRegistration:
             ),
             patch("custom_components.comelit_intercom.coordinator._LOGGER") as mock_logger,
         ):
-            await coord._register_go2rtc_stream()
+            with pytest.raises(RuntimeError, match="HTTP 401"):
+                await coord._register_go2rtc_stream()
 
-        mock_logger.warning.assert_called_once()
+        mock_logger.warning.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_register_graceful_when_go2rtc_unavailable(self):
+    async def test_register_propagates_unavailable_backend(self):
         coord = _make_coordinator()
         coord._rtsp_url = "rtsp://127.0.0.1:8557/intercom"
         session = MagicMock()
@@ -1460,7 +1371,8 @@ class TestGo2RtcRegistration:
             "custom_components.comelit_intercom.coordinator.go2rtc_endpoint",
             return_value=(session, "http://localhost:11984"),
         ):
-            await coord._register_go2rtc_stream()  # must not raise
+            with pytest.raises(OSError, match="connection refused"):
+                await coord._register_go2rtc_stream()
 
     @pytest.mark.asyncio
     async def test_deregister_deletes_stream(self):
@@ -1560,27 +1472,12 @@ class TestGo2RtcEndpoint:
         assert session is ha_session
         assert base_url == "http://localhost:11984"
 
-    def test_falls_back_to_default_port_without_go2rtc_integration(self):
-        hass = MagicMock()
-        hass.data = {}
-        shared = MagicMock()
-
-        with patch(
-            "custom_components.comelit_intercom.coordinator.async_get_clientsession",
-            return_value=shared,
-        ):
-            session, base_url = go2rtc_endpoint(hass)
-
-        assert session is shared
-        assert base_url == "http://127.0.0.1:1984"
-
 
 class TestHaManagedGo2rtc:
     """get_go2rtc prefers HA's managed instance (unix socket + auth)."""
 
     @pytest.mark.asyncio
     async def test_register_uses_ha_managed_session_and_url(self):
-        from custom_components.comelit_intercom.go2rtc_helper import DATA_GO2RTC
 
         coord = _make_coordinator()
         coord._rtsp_url = "rtsp://127.0.0.1:8557/intercom"
@@ -1591,41 +1488,14 @@ class TestHaManagedGo2rtc:
         resp.__aexit__ = AsyncMock(return_value=False)
         unix_session.put = MagicMock(return_value=resp)
         coord.hass.data = {
-            DATA_GO2RTC: MagicMock(session=unix_session, url="http://unix:/tmp/go2rtc.sock:"),
+            "go2rtc": MagicMock(session=unix_session, url="http://unix:/tmp/go2rtc.sock:"),
         }
 
-        with patch(
-            "custom_components.comelit_intercom.coordinator.async_get_clientsession",
-            return_value=MagicMock(),
-        ):
-            await coord._register_go2rtc_stream()
+        await coord._register_go2rtc_stream()
 
         unix_session.put.assert_called_once()
         url = unix_session.put.call_args.args[0]
         assert url.startswith("http://unix:/tmp/go2rtc.sock:")
-
-    def test_get_go2rtc_falls_back_without_config(self):
-        from custom_components.comelit_intercom.go2rtc_helper import LEGACY_API_URL, get_go2rtc
-
-        session = MagicMock()
-        got_session, url = get_go2rtc(MagicMock(data={}), session)
-        assert got_session is session
-        assert url == LEGACY_API_URL
-
-    def test_get_go2rtc_prefers_managed_config(self):
-        from custom_components.comelit_intercom.go2rtc_helper import DATA_GO2RTC, get_go2rtc
-
-        managed = MagicMock(session="s1", url="http://unix:/run/g2/")
-        got_session, url = get_go2rtc(MagicMock(data={DATA_GO2RTC: managed}), "fallback")
-        assert got_session == "s1"
-        assert url == "http://unix:/run/g2"
-
-    def test_get_go2rtc_ignores_config_without_session(self):
-        from custom_components.comelit_intercom.go2rtc_helper import DATA_GO2RTC, LEGACY_API_URL, get_go2rtc
-
-        got_session, url = get_go2rtc(MagicMock(data={DATA_GO2RTC: MagicMock(session=None)}), "fallback")
-        assert got_session == "fallback"
-        assert url == LEGACY_API_URL
 
 
 class TestApplyConfigOverrides:

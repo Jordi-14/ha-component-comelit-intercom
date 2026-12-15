@@ -941,17 +941,6 @@ def test_two_way_audio_capability_declared_when_supported():
     assert cam._attr_camera_entity_capabilities == _Caps(two_way_audio=True)
 
 
-def test_two_way_audio_capability_skipped_on_older_ha():
-    """Without CameraEntityCapabilities (HA < 2026.11) nothing is declared."""
-    from custom_components.comelit_intercom import camera as camera_mod
-
-    coordinator = MagicMock()
-    with patch.object(camera_mod, "CameraEntityCapabilities", None):
-        cam = ComelitIntercomCamera(coordinator, "test_entry")
-    caps = getattr(cam, "_attr_camera_entity_capabilities", None)
-    assert caps is None or not getattr(caps, "two_way_audio", False)
-
-
 @pytest.fixture(autouse=True)
 def camera_platform_context():
     with patch(

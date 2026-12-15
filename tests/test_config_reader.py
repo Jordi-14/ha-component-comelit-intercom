@@ -166,3 +166,28 @@ class TestGetDeviceConfig:
         await get_device_config(client)
 
         client.open_channel.assert_called_once_with("UCFG", ChannelType.UCFG)
+
+
+@pytest.mark.parametrize(
+    "vip",
+    [{}, {"apt-address": "SB000001", "apt-subaddress": -1}, {"apt-address": "too-long-address", "apt-subaddress": 1}],
+)
+async def test_invalid_apartment_config_is_rejected_before_registration(vip):
+    client = MagicMock(open_channel=AsyncMock(), send_json=AsyncMock(return_value={"response-code": 200, "vip": vip}))
+    with pytest.raises(ProtocolError, match="invalid ViP"):
+        await get_device_config(client)
+
+
+async def test_raw_configuration_and_rtsp_credentials_are_not_logged(caplog):
+    import logging
+
+    data = _vip_payload()
+    data["private-customer-field"] = "private-customer-value"
+    data["vip"]["user-parameters"]["rtsp-camera-address-book"] = [
+        {"id": 1, "name": "Secret camera", "rtsp-url": "rtsp://user:private-camera-password@example.test/live"}
+    ]
+    client = MagicMock(open_channel=AsyncMock(), send_json=AsyncMock(return_value=data))
+    caplog.set_level(logging.DEBUG)
+    config = await get_device_config(client)
+    assert config.cameras
+    assert "private-camera-password" not in caplog.text and "private-customer-value" not in caplog.text

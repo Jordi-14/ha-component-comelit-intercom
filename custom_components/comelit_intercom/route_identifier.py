@@ -73,14 +73,11 @@ def fingerprint(jpeg: bytes) -> int | None:
     all-zero hash would otherwise match any other blank frame at distance 0,
     and noise would only burn the coordinator's retry budget.
     """
-    try:
-        from PIL import Image  # Pillow ships with Home Assistant
-    except ImportError:  # pragma: no cover - HA always has Pillow
-        _LOGGER.error("Pillow is required for entrance route identification")
-        return None
+    from PIL import Image
+
     try:
         with Image.open(io.BytesIO(jpeg)) as image:
-            small = image.convert("L").resize((HASH_SIDE + 1, HASH_SIDE), _resampling())
+            small = image.convert("L").resize((HASH_SIDE + 1, HASH_SIDE), Image.Resampling.BILINEAR)
             pixels = small.tobytes()
     except Exception:
         _LOGGER.debug("Cannot fingerprint frame", exc_info=True)
@@ -140,10 +137,3 @@ def identify(
     if len(ranked) > 1 and ranked[1][0] - best_distance < margin:
         return None, None
     return best_slot, best_distance
-
-
-def _resampling() -> int:
-    """Return the bilinear resampling filter constant for this Pillow."""
-    from PIL import Image
-
-    return int(getattr(Image, "Resampling", Image).BILINEAR)

@@ -1,31 +1,25 @@
-# Beta feature/source matrix
+# Beta capability matrix
 
-Base: Jordi-14 main `c1bda8b` (1.4.3). Beta: `beta/full-intercom-v2`, 2.0.0b1.
-Exact upstream references and licenses are in [notices](../THIRD_PARTY_NOTICES.md).
+The integration has one supported implementation. These capabilities are
+available without feature-enable options:
 
-| Capability missing from stable main | Beta implementation | Origin/reference | Validation |
-|---|---|---|---|
-| Ring-only and per-caller doorbells | event.py; separate activity events avoid false chimes | Nuno + mnestrud | event tests; physical ring pending |
-| Shared panel access | camera.py, switch.py; cached stills, gated sources, passive rings | Nuno, adapted | camera/shared-panel tests; neighbor/receiver check pending |
-| Two-way audio and answering | video_call.py, RTP/RTSP backchannel; two answer profiles | Danimal + cuchipandy | captured signaling/audio tests; audibility pending |
-| Answer-station/native microphone | bundled card and camera capability | mnestrud + Danimal + cuchipandy | Node card tests; HTTPS browser test pending |
-| Better ring snapshots | snapshot.py sampling and image entity | superkekko | snapshot tests; real image pending |
-| Locks, sensors, counters and timestamps | lock.py, binary_sensor.py, sensor.py | mnestrud | entity tests; latch position explicitly unknown |
-| Dedicated identity and web password | provisioning.py; setup/DHCP/reauth/reconfigure | mnestrud, extended | provisioning and flow tests; optional device provisioning pending |
-| Registration recovery and ACKs | ctpp.py, vip_listener.py, coordinator leases | Danimal and maintained media forks | registration/call tests; idle-duration test pending |
-| Actuator discovery/encoding | stable control discovery plus explicit module/output | existing fork + jfmlima | independent module/output wire tests |
-| Bounded reads, shutdown and teardown | both transports; control operation deadlines | Jetschin + newer cores | client/transaction tests |
-| Accepted/refused/uncertain completion | control.py and CTP codec; observer at single TCP reader | jfmlima MIT codec; ttmx/homebridge protocol cross-check | fake-panel tests including stale/wrong replies, wrap, displacement, disconnect |
-| Shared-channel peer/TAP | configured peer selects shared CTP transaction, retaining target/output | simllll findings + structured CTP | transaction/config tests; consecutive real presses pending |
-| Multi-entrance selection and door routing | calibrated select, route identification and services | reydecopas; replaces timing-only peer guess | routing/capture tests; installation calibration pending |
-| Local branding | brand assets | frenck | archive/metadata check |
-| Configurable extraction password | setup and reauthentication password fields | maintained core; covers comelit/admin/custom | token/flow tests |
+| Capability | Standard implementation | Validation boundary |
+|---|---|---|
+| Door/actuator commands | Matched CTP connection, addresses, acknowledgment and RELEASE result; one dispatch, no uncertain retry | Fake panel/captured encoding; physical latch movement on-site |
+| Events | Always-on registration/listener, ring-only doorbell, per-origin events and separate activity | Native state/dedup/renewal tests; real visitor acceptance on-site |
+| Media | Shared call ownership, known entrance targets, source-audio diagnostics, mandatory voice/audio re-offer and frame-derived empty-DATA ACKs | Local packet/RTSP and HA media tests; 90-second source-audio issue remains |
+| Previews | Video-only stills, viewer/recorder transfer, visible-card/tab lifecycle | Python and mocked DOM regressions |
+| Entrances | Automatic entities for distinct ViP addresses; calibrated shared selectors are explicit topology | Address discovery/busy/route tests; selector hardware on-site |
+| Recording | Finite HA-media MP4, keyframe timing, AAC when available, cleanup/retention | Real synthetic FFmpeg video/AAC timing plus HA sample clip |
+| Assist | Standard satellite on an answered native ring, pipeline/audio ownership and bounded turns | Current HA API + fake PCM/TTS; real speech/pipeline on-site |
+| Visitor access | Explicit expiring next-visitor/doctor actions, cancellation, same core transaction path | Fake callbacks only; never armed remotely |
+| Onboarding | Instance-owned user or provided dedicated token; idempotent partial provisioning | Mocked web/activation flow; current beta credential kept |
+| HA platform | HA 2026.12.2+, its go2rtc/stream/FFmpeg/Assist stack; clear setup failures | Current runtime, Ruff/mypy/hassfest/HACS |
 
-The privacy card and stable entity identities are carried forward. Existing
-entries keep compatibility door control and passive rings; new features can
-be enabled separately. The branch does not silently provision a user or change
-the web password during migration.
+Recording, preview and video-on-ring choices are user behavior policies. Hardware
+profile, addresses and selector mappings describe the installation. None selects
+a legacy implementation or hides a capability.
 
-Version numbers across upstream forks are independent. Hardware-specific
-claims remain tied to their documented devices and firmware. Automated tests
-cannot establish physical speech, mechanical position or panel availability.
+See [third-party notices](../THIRD_PARTY_NOTICES.md) for the pinned reference
+implementations and their licenses, and [the test guide](beta_testing.md) for
+procedures and known limits.

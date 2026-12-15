@@ -423,7 +423,7 @@ class TestRedeemActivationCode:
         client = self._client({"response-code": 200})
         with (
             patch("custom_components.comelit_intercom.client.IconaBridgeClient", return_value=client),
-            pytest.raises(TokenExtractionError, match="returned no token"),
+            pytest.raises(TokenExtractionError, match="returned no valid token"),
         ):
             await _redeem_activation_code("1.2.3.4", 64100, "abc", "HA")
 
@@ -463,3 +463,42 @@ class TestRedeemPassesThroughOwnErrors:
             pytest.raises(TokenExtractionError, match="channel refused"),
         ):
             await _redeem_activation_code("1.2.3.4", 64100, "abc", "HA")
+
+
+async def test_managed_identity_is_reused_without_consuming_another_slot():
+    name = "Home Assistant 12345678"
+    helper = TestProvisionUser()
+    session = helper._session()
+    cfg = _users_cfg({1: _occupied("phone", "a" * 32, "phone@example.test"), 2: _occupied(name, "b" * 32, "")})
+    with ExitStack() as stack:
+        redeem = helper._enter(stack, session, cfg=cfg)
+        token = await provision_user("192.0.2.10", "password", name=name)
+    assert token == "b" * 32
+    session.post.assert_not_called()
+    redeem.assert_not_awaited()
+
+
+async def test_partial_managed_user_resumes_the_same_slot():
+    name = "Home Assistant 12345678"
+    helper = TestProvisionUser()
+    session = helper._session()
+    cfg = _users_cfg({1: _occupied("phone", "a" * 32, "phone@example.test"), 2: _occupied(name, "", "")})
+    with ExitStack() as stack:
+        redeem = helper._enter(stack, session, cfg=cfg)
+        assert await provision_user("192.0.2.10", "password", name=name) == "f" * 32
+    writes = [c.args[0] for c in session.post.call_args_list if "update.html" in c.args[0]]
+    assert writes and all("mspUsersMap_.0.2_" in url for url in writes)
+    assert not any("_6=" in url or "_5=" in url for url in writes)
+    redeem.assert_awaited_once()
+
+
+async def test_ambiguous_managed_users_are_never_selected_arbitrarily():
+    name = "Home Assistant 12345678"
+    helper = TestProvisionUser()
+    session = helper._session()
+    cfg = _users_cfg({1: _occupied(name, "a" * 32, ""), 2: _occupied(name, "b" * 32, "")})
+    with ExitStack() as stack:
+        helper._enter(stack, session, cfg=cfg)
+        with pytest.raises(TokenExtractionError, match="Several device users"):
+            await provision_user("192.0.2.10", "password", name=name)
+    session.post.assert_not_called()

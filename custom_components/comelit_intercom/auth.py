@@ -26,7 +26,7 @@ async def authenticate(client: IconaBridgeClient, token: str) -> None:
     }
 
     response = await client.send_json(channel, msg)
-    _LOGGER.debug("Auth response: %s", response)
+    _LOGGER.debug("Authentication response code: %s", response.get("response-code"))
 
     code = response.get("response-code", 0)
     if code != 200:

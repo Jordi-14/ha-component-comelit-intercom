@@ -1,4 +1,4 @@
-"""Optional features use fake calls; tests never dispatch physical commands."""
+"""Standard capabilities use fake calls; tests never dispatch physical commands."""
 
 import asyncio
 import os
@@ -39,7 +39,7 @@ def owner(options=None):
             entrances=[NativeEntrance("SB100001", "Lobby")],
         ),
         hass=MagicMock(),
-        _async_shared_control=AsyncMock(),
+        async_open_door=AsyncMock(),
         rtsp_url="rtsp://127.0.0.1:8554/test",
         rtsp_server=SimpleNamespace(client_count=0),
         inbound_ring_pending=False,
@@ -102,7 +102,7 @@ async def test_video_only_6741w_readiness_does_not_send_voice():
 
 
 def test_empty_data_frame_ack_does_not_consume_a_sequence_or_drift_on_retransmit():
-    session = VideoCallSession(MagicMock(), DeviceConfig(), frame_acks=True)
+    session = VideoCallSession(MagicMock(), DeviceConfig())
     session._call_counter = original = 0x6E264B65
     frame = build_ctp_packet(
         flags=0x40,
@@ -133,9 +133,9 @@ def test_pcmu_is_normalized_to_pcma_for_rtsp_and_independent_subscribers():
     assert len(output) == 1
 
 
-@pytest.mark.parametrize("condition", ["disabled", "manual", "unanswered", "ended"])
+@pytest.mark.parametrize("condition", ["manual", "unanswered", "ended"])
 async def test_assist_never_creates_or_answers_a_call(condition):
-    o = owner({"enable_assist": condition != "disabled"})
+    o = owner()
     if condition == "manual":
         o.video_session._inbound = False
     if condition == "unanswered":
@@ -149,7 +149,7 @@ async def test_assist_never_creates_or_answers_a_call(condition):
 
 
 async def test_announcement_yields_to_browser_mic_and_restores_audio_queue():
-    o = owner({"enable_assist": True})
+    o = owner()
     previous = asyncio.Queue()
     receiver = o.video_session.rtp_receiver
     receiver.attach_backchannel_queue(previous)
@@ -165,52 +165,57 @@ async def test_announcement_yields_to_browser_mic_and_restores_audio_queue():
     assert receiver._backchannel_queue is previous
 
 
-@pytest.mark.parametrize("condition", ["disabled", "legacy", "actuator", "unknown"])
-def test_automatic_opening_requires_explicit_settings_and_one_valid_door(condition):
-    options = {"allow_auto_open": True, "door_strategy": "transaction"}
-    if condition == "disabled":
-        options["allow_auto_open"] = False
-    if condition == "legacy":
-        options["door_strategy"] = "legacy"
-    o = owner(options)
+@pytest.mark.parametrize("condition", ["actuator", "unknown", "selector"])
+def test_automatic_opening_requires_one_valid_hardware_target(condition):
+    o = owner()
     if condition == "actuator":
         o.device_config.doors[0].is_actuator = True
+    if condition == "selector":
+        o.config_entry.options = {"multi_entrance": True}
     with pytest.raises(HomeAssistantError):
         VisitorAccess(o).arm("next_visitor", 99 if condition == "unknown" else 7)
-    o._async_shared_control.assert_not_awaited()
+    o.async_open_door.assert_not_awaited()
 
 
 @pytest.mark.parametrize("mode", ["next_visitor", "doctor"])
 async def test_visitor_access_dispatches_once_per_ring_and_never_retries_uncertain(mode):
-    o = owner({"allow_auto_open": True, "door_strategy": "transaction"})
+    o = owner()
     tasks = []
-    o.config_entry.async_create_background_task.side_effect = lambda hass, coro, name: tasks.append(
-        asyncio.create_task(coro)
-    )
-    o._async_shared_control.side_effect = TimeoutError("delivery uncertain")
+
+    def schedule(hass, coro, name):
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    o.config_entry.async_create_background_task.side_effect = schedule
+    o.async_open_door.side_effect = TimeoutError("delivery uncertain")
     access = VisitorAccess(o)
     access.arm(mode, 7)
     access.native_ring("SB100001", 123)
     access.native_ring("SB100001", 123)
     await asyncio.gather(*tasks)
     access.native_ring("SB100001", 123)
-    assert o._async_shared_control.await_count == 1
+    assert o.async_open_door.await_count == 1
     assert access.last_result == "failed_no_retry"
     assert access.mode == ("off" if mode == "next_visitor" else "doctor")
 
 
 async def test_stop_disarm_and_expiry_prevent_pending_auto_dispatch():
-    o = owner({"allow_auto_open": True, "door_strategy": "transaction"})
+    o = owner()
     tasks = []
-    o.config_entry.async_create_background_task.side_effect = lambda hass, coro, name: tasks.append(
-        asyncio.create_task(coro)
-    )
+
+    def schedule(hass, coro, name):
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    o.config_entry.async_create_background_task.side_effect = schedule
     access = VisitorAccess(o)
     access.arm("doctor", 7)
     access.native_ring("SB100001", 123)
     access.cancel()
-    await asyncio.gather(*tasks)
-    o._async_shared_control.assert_not_awaited()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    o.async_open_door.assert_not_awaited()
     access.arm("next_visitor", 7)
     access.expires_at = 0
     access.native_ring("SB100001", 456)
@@ -287,7 +292,7 @@ async def test_assist_pipeline_uses_bounded_normalized_audio_and_removes_subscri
     from custom_components.comelit_intercom.assist_satellite import ComelitSatellite
     from homeassistant.components.assist_satellite import AssistSatelliteAnnouncement
 
-    o = owner({"enable_assist": True})
+    o = owner()
     o.call_audio = CallAudio(o)
     satellite = ComelitSatellite(o, "id")
     satellite._speak = AsyncMock()
@@ -314,7 +319,7 @@ async def test_assist_pipeline_uses_bounded_normalized_audio_and_removes_subscri
 
 
 async def test_delayed_announcement_cannot_play_into_a_replacement_call():
-    o = owner({"enable_assist": True})
+    o = owner()
     previous = o.video_session
     o.video_session = SimpleNamespace(active=True, _inbound=True, rtp_receiver=RtpReceiver("127.0.0.1"))
     with pytest.raises(HomeAssistantError, match="original"):
@@ -369,7 +374,7 @@ async def test_cancelled_clip_terminates_process_and_removes_partial(tmp_path):
 
 
 def test_automatic_opening_matches_only_the_explicit_native_source():
-    o = owner({"allow_auto_open": True, "door_strategy": "transaction"})
+    o = owner()
     o.device_config.entrances.append(NativeEntrance("SB100002", "Gate"))
     access = VisitorAccess(o)
     access.arm("next_visitor", 7)
@@ -385,3 +390,63 @@ async def test_passive_ring_with_no_source_audio_does_not_wait_on_an_advertised_
     o.video_session.rtp_receiver._audio_packet_count = 1
     o.video_session.rtp_receiver.last_audio_packet_at = time.monotonic()
     assert await recorder._audio_available(o.video_session, wait=False) is True
+
+
+async def test_disarm_cancels_an_opening_waiting_for_signaling():
+    o = owner()
+    entered = asyncio.Event()
+    physical_write = asyncio.Event()
+
+    async def pending_answer(target):
+        entered.set()
+        await asyncio.sleep(10)
+        physical_write.set()
+
+    o.async_open_door.side_effect = pending_answer
+    o.config_entry.async_create_background_task.side_effect = lambda hass, coro, name: asyncio.create_task(coro)
+    access = VisitorAccess(o)
+    access.arm("doctor", 7)
+    access.native_ring("SB100001", 123)
+    task = access._task
+    await entered.wait()
+    access.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not physical_write.is_set()
+    assert access.mode == "off" and access.last_result == "disarmed"
+
+
+async def test_internal_ring_end_retains_doctor_mode_for_the_next_native_ring():
+    o = owner()
+    o.config_entry.async_create_background_task.side_effect = lambda hass, coro, name: asyncio.create_task(coro)
+    access = VisitorAccess(o)
+    access.arm("doctor", 7)
+    access.native_ring("SB100001", 123)
+    await access._task
+    access.cancel_pending()
+    assert access.mode == "doctor"
+    access.native_ring("SB100001", 124)
+    await access._task
+    assert o.async_open_door.await_count == 2
+
+
+async def test_muted_viewer_does_not_block_an_announcement():
+    o = owner()
+    previous = asyncio.Queue()
+    previous.put_nowait(b"\xd5\x55" * 80)
+    o.video_session.rtp_receiver.attach_backchannel_queue(previous)
+    with patch("custom_components.comelit_intercom.call_audio.asyncio.sleep", new=AsyncMock()):
+        await CallAudio(o).play(b"\xd5" * 160)
+    assert o.video_session.rtp_receiver._backchannel_queue is previous
+    assert previous.empty()
+
+
+def test_audible_microphone_frames_are_preserved_for_immediate_handoff():
+    from custom_components.comelit_intercom.call_audio import microphone_has_audio
+
+    queue = asyncio.Queue()
+    packets = [b"\xd5" * 160, b"\x10" * 160]
+    for packet in packets:
+        queue.put_nowait(packet)
+    assert microphone_has_audio(queue)
+    assert [queue.get_nowait(), queue.get_nowait()] == packets

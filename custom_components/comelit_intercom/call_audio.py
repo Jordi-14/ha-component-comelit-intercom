@@ -15,6 +15,20 @@ if TYPE_CHECKING:
     from .video_call import VideoCallSession
 
 
+def microphone_has_audio(queue: asyncio.Queue[bytes] | None) -> bool:
+    """Discard digital mute frames; preserve audible input for the browser sender."""
+    if queue is None:
+        return False
+    pending: list[bytes] = []
+    while not queue.empty():
+        pending.append(queue.get_nowait())
+    audible = any(payload.strip(b"\xd5\x55") for payload in pending)
+    if audible:
+        for payload in pending:
+            queue.put_nowait(payload)
+    return audible
+
+
 class CallAudio:
     def __init__(self, owner: ComelitLocalCoordinator) -> None:
         self.owner = owner
@@ -22,8 +36,6 @@ class CallAudio:
 
     def require_call(self) -> VideoCallSession:
         call = self.owner.video_session
-        if not self.owner.config_entry.options.get("enable_assist", False):
-            raise HomeAssistantError("Enable optional Assist audio in Configure first")
         if (
             call is None
             or not call.active
@@ -88,7 +100,7 @@ class CallAudio:
             receiver = call.rtp_receiver
             assert receiver is not None
             previous = receiver._backchannel_queue
-            if previous is not None and not previous.empty():
+            if microphone_has_audio(previous):
                 raise HomeAssistantError("The browser microphone is active")
             queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=10)
             receiver.attach_backchannel_queue(queue)
@@ -96,7 +108,7 @@ class CallAudio:
                 for offset in range(0, min(len(alaw), 480000), 160):
                     if call is not self.owner.video_session or not call.active:
                         raise HomeAssistantError("The answered call ended")
-                    if previous is not None and not previous.empty():
+                    if microphone_has_audio(previous):
                         raise HomeAssistantError("The browser microphone took audio ownership")
                     await queue.put(alaw[offset : offset + 160].ljust(160, b"\xd5"))
                     await asyncio.sleep(0.02)

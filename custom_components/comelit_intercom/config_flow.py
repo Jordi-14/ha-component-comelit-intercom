@@ -14,6 +14,8 @@ from homeassistant.helpers import selector
 if TYPE_CHECKING:
     from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
+from homeassistant.helpers.instance_id import async_get as async_get_instance_id
+
 from .auth import authenticate
 from .client import IconaBridgeClient
 from .config_reader import get_device_config
@@ -21,8 +23,6 @@ from .const import (
     CONF_APT_SUBADDRESS,
     CONF_CAMERA_LABEL_1,
     CONF_CAMERA_LABEL_2,
-    CONF_CREATE_USER,
-    CONF_ENABLE_NOTIFICATIONS,
     CONF_HTTP_PORT,
     CONF_MICROPHONE_GAIN,
     CONF_VIDEO_QUALITY,
@@ -31,6 +31,7 @@ from .const import (
     DEFAULT_HTTP_PORT,
     DEFAULT_MICROPHONE_GAIN,
     DEFAULT_PORT,
+    DEFAULT_PROTOCOL_PROFILE,
     DEFAULT_VIDEO_QUALITY,
     DOMAIN,
     MICROPHONE_GAIN_PROFILES,
@@ -38,12 +39,12 @@ from .const import (
 )
 from .exceptions import (
     AuthenticationError,
+    ProtocolError,
 )
 from .exceptions import (
     ConnectionComelitError as ComelitConnectionError,
 )
 from .provisioning import provision_user
-from .token import extract_token
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,7 +56,6 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
         vol.Optional(CONF_HTTP_PORT, default=DEFAULT_HTTP_PORT): int,
         vol.Optional(CONF_TOKEN, default=""): str,
         vol.Optional(CONF_PASSWORD, default="comelit"): str,
-        vol.Optional(CONF_CREATE_USER, default=False): bool,
     }
 )
 
@@ -73,11 +73,15 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Return the options flow handler."""
         return ComelitLocalOptionsFlow(config_entry)
 
-    def _existing_device(self, host: str) -> bool:
+    def _existing_device(self, host: str, *, exclude: str | None = None) -> bool:
         return any(
-            entry.data.get(CONF_HOST) == host or entry.data.get("device_id") == self._validated_device_id
+            entry.data.get(CONF_HOST) == host and entry.entry_id != exclude
             for entry in self.hass.config_entries.async_entries(DOMAIN)
         )
+
+    async def _managed_token(self, host: str, password: str, http_port: int, port: int) -> str:
+        instance = await async_get_instance_id(self.hass)
+        return await provision_user(host, password, http_port, port, self.hass, name=f"Home Assistant {instance[:8]}")
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> config_entries.ConfigFlowResult:
         """Handle the initial step."""
@@ -92,41 +96,24 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             password = user_input.get(CONF_PASSWORD, "comelit")
             title = name if name else f"Comelit {host}"
 
-            # Create a dedicated device user, or reuse an existing token.
-            # Provisioning gives Home Assistant its own ViP identity so it
-            # does not share one with a phone (two listeners on one identity
-            # kick each other off the device).
-            if not token and user_input.get(CONF_CREATE_USER):
+            if self._existing_device(host):
+                return self.async_abort(reason="already_configured")
+            if not token:
                 try:
-                    token = await provision_user(
-                        host,
-                        password,
-                        http_port,
-                        port,
-                        self.hass,
-                        name=title,
-                    )
-                except Exception as err:
-                    _LOGGER.exception(
-                        "User provisioning failed: %s", err
-                    )  # nosemgrep: python-logger-credential-disclosure
+                    token = await self._managed_token(host, password, http_port, port)
+                except Exception:
+                    _LOGGER.exception("Could not provision Home Assistant's device identity")
                     errors["base"] = "provisioning_failed"
-            elif not token:
-                try:
-                    token = await extract_token(host, password, http_port, self.hass)
-                except Exception as err:
-                    _LOGGER.exception(
-                        "Token extraction failed: %s", err
-                    )  # nosemgrep: python-logger-credential-disclosure
-                    errors["base"] = "token_extraction_failed"
 
             if not errors:
                 client = IconaBridgeClient(host, port)
                 try:
                     await asyncio.wait_for(client.connect(), timeout=10)
                     await asyncio.wait_for(authenticate(client, token), timeout=10)
-                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
-                    self._validated_device_id = config.apt_address or host
+                    await asyncio.wait_for(get_device_config(client), timeout=10)
+                    self._validated_device_id = host
+                except ProtocolError:
+                    errors["base"] = "invalid_device"
                 except AuthenticationError:
                     _LOGGER.warning("Authentication failed for %s", host)
                     errors["base"] = "invalid_auth"
@@ -163,6 +150,7 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Handle DHCP discovery of a Comelit device."""
         host = discovery_info.ip
         mac = discovery_info.macaddress
+        self._discovered_id = mac
         await self.async_set_unique_id(mac)
         self._abort_if_unique_id_configured(updates={CONF_HOST: host})
         self.context["title_placeholders"] = {"host": host}
@@ -179,25 +167,29 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         http_port = DEFAULT_HTTP_PORT
 
         if user_input is not None:
+            if self._existing_device(host):
+                return self.async_abort(reason="already_configured")
             token = user_input.get(CONF_TOKEN, "").strip()
             password = user_input.get(CONF_PASSWORD, "comelit")
 
             if not token:
                 try:
-                    token = await extract_token(host, password, http_port, self.hass)
+                    token = await self._managed_token(host, password, http_port, port)
                 except Exception as err:
                     _LOGGER.exception(
-                        "Token extraction failed: %s", err
+                        "Device identity provisioning failed: %s", err
                     )  # nosemgrep: python-logger-credential-disclosure
-                    errors["base"] = "token_extraction_failed"
+                    errors["base"] = "provisioning_failed"
 
             if not errors:
                 client = IconaBridgeClient(host, port)
                 try:
                     await asyncio.wait_for(client.connect(), timeout=10)
                     await asyncio.wait_for(authenticate(client, token), timeout=10)
-                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
-                    self._validated_device_id = config.apt_address or host
+                    await asyncio.wait_for(get_device_config(client), timeout=10)
+                    self._validated_device_id = getattr(self, "_discovered_id", host)
+                except ProtocolError:
+                    errors["base"] = "invalid_device"
                 except AuthenticationError:
                     _LOGGER.warning("Authentication failed for discovered device %s", host)
                     errors["base"] = "invalid_auth"
@@ -255,20 +247,21 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
             if not token:
                 try:
-                    token = await extract_token(host, password, http_port, self.hass)
+                    token = await self._managed_token(host, password, http_port, port)
                 except Exception as err:
                     _LOGGER.exception(
-                        "Token extraction failed during reauth: %s", err
+                        "Device identity provisioning failed during reauth: %s", err
                     )  # nosemgrep: python-logger-credential-disclosure
-                    errors["base"] = "token_extraction_failed"
+                    errors["base"] = "provisioning_failed"
 
             if not errors:
                 client = IconaBridgeClient(host, port)
                 try:
                     await asyncio.wait_for(client.connect(), timeout=10)
                     await asyncio.wait_for(authenticate(client, token), timeout=10)
-                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
-                    self._validated_device_id = config.apt_address or host
+                    await asyncio.wait_for(get_device_config(client), timeout=10)
+                except ProtocolError:
+                    errors["base"] = "invalid_device"
                 except AuthenticationError:
                     _LOGGER.warning("Reauth failed for %s", host)
                     errors["base"] = "invalid_auth"
@@ -308,22 +301,25 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             token = user_input.get(CONF_TOKEN, "").strip()
             password = user_input.get(CONF_PASSWORD, "comelit")
 
+            if self._existing_device(host, exclude=reconfigure_entry.entry_id):
+                return self.async_abort(reason="already_configured")
             if not token:
                 try:
-                    token = await extract_token(host, password, http_port, self.hass)
+                    token = await self._managed_token(host, password, http_port, port)
                 except Exception as err:
                     _LOGGER.exception(
-                        "Token extraction failed during reconfigure: %s", err
+                        "Device identity provisioning failed during reconfigure: %s", err
                     )  # nosemgrep: python-logger-credential-disclosure
-                    errors["base"] = "token_extraction_failed"
+                    errors["base"] = "provisioning_failed"
 
             if not errors:
                 client = IconaBridgeClient(host, port)
                 try:
                     await asyncio.wait_for(client.connect(), timeout=10)
                     await asyncio.wait_for(authenticate(client, token), timeout=10)
-                    config = await asyncio.wait_for(get_device_config(client), timeout=10)
-                    self._validated_device_id = config.apt_address or host
+                    await asyncio.wait_for(get_device_config(client), timeout=10)
+                except ProtocolError:
+                    errors["base"] = "invalid_device"
                 except AuthenticationError:
                     _LOGGER.warning("Authentication failed during reconfigure for %s", host)
                     errors["base"] = "invalid_auth"
@@ -334,9 +330,6 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     await client.disconnect()
 
             if not errors:
-                stored = current.get("device_id")
-                if stored and stored != self._validated_device_id:
-                    return self.async_abort(reason="another_device")
                 return self.async_update_reload_and_abort(
                     reconfigure_entry,
                     data_updates={
@@ -344,7 +337,6 @@ class ComelitLocalConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         CONF_PORT: port,
                         CONF_TOKEN: token,
                         CONF_HTTP_PORT: http_port,
-                        "device_id": self._validated_device_id,
                     },
                 )
 
@@ -377,12 +369,28 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> config_entries.ConfigFlowResult:
         """Show the options form."""
         if user_input is not None:
-            options = {**self._config_entry.options, **user_input}
+            option_keys = {
+                "incoming_call_sensor",
+                "video_quality",
+                "microphone_gain",
+                CONF_CAMERA_LABEL_1,
+                CONF_CAMERA_LABEL_2,
+                "apt_subaddress",
+                "protocol_profile",
+                "record_on_ring",
+                "record_audio",
+                "ring_clip_duration",
+                "ring_video",
+                "shared_panel_mode",
+                "multi_entrance",
+            }
+            options = {
+                key: value for key, value in {**self._config_entry.options, **user_input}.items() if key in option_keys
+            }
             if not user_input.get("incoming_call_sensor"):
                 options.pop("incoming_call_sensor", None)
             return self.async_create_entry(title="", data=options)
 
-        current = self._config_entry.options.get(CONF_ENABLE_NOTIFICATIONS, True)
         label_1 = self._config_entry.options.get(CONF_CAMERA_LABEL_1) or DEFAULT_CAMERA_LABEL_1
         label_2 = self._config_entry.options.get(CONF_CAMERA_LABEL_2) or DEFAULT_CAMERA_LABEL_2
         subaddress = self._config_entry.options.get(CONF_APT_SUBADDRESS) or ""
@@ -390,7 +398,6 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required(CONF_ENABLE_NOTIFICATIONS, default=current): bool,
                     vol.Optional(
                         "incoming_call_sensor",
                         **(
@@ -411,15 +418,9 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
                     vol.Optional(CONF_CAMERA_LABEL_2, default=label_2): str,
                     vol.Optional(CONF_APT_SUBADDRESS, default=str(subaddress)): str,
                     vol.Required(
-                        "door_strategy", default=self._config_entry.options.get("door_strategy", "auto")
-                    ): vol.In(["auto", "legacy", "standalone", "transaction"]),
-                    vol.Required(
-                        "protocol_profile", default=self._config_entry.options.get("protocol_profile", "6741w")
+                        "protocol_profile",
+                        default=self._config_entry.options.get("protocol_profile", DEFAULT_PROTOCOL_PROFILE),
                     ): vol.In(["6741w", "6701w"]),
-                    vol.Required("audio_reoffer", default=self._config_entry.options.get("audio_reoffer", True)): bool,
-                    vol.Required(
-                        "native_entrances", default=self._config_entry.options.get("native_entrances", False)
-                    ): bool,
                     vol.Required(
                         "record_on_ring", default=self._config_entry.options.get("record_on_ring", False)
                     ): bool,
@@ -427,10 +428,6 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
                     vol.Required(
                         "ring_clip_duration", default=self._config_entry.options.get("ring_clip_duration", 15)
                     ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
-                    vol.Required("enable_assist", default=self._config_entry.options.get("enable_assist", False)): bool,
-                    vol.Required(
-                        "allow_auto_open", default=self._config_entry.options.get("allow_auto_open", False)
-                    ): bool,
                     vol.Required("ring_video", default=self._config_entry.options.get("ring_video", False)): bool,
                     vol.Required(
                         "shared_panel_mode", default=self._config_entry.options.get("shared_panel_mode", False)

@@ -34,8 +34,7 @@ _PCM16K = tuple(struct.pack("<hh", _alaw2linear(value), _alaw2linear(value)) for
 async def async_setup_entry(
     hass: HomeAssistant, entry: ComelitLocalConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    if entry.options.get("enable_assist", False):
-        async_add_entities([ComelitSatellite(entry.runtime_data, entry.entry_id)])
+    async_add_entities([ComelitSatellite(entry.runtime_data, entry.entry_id)])
 
 
 class ComelitSatellite(ComelitEntity, AssistSatelliteEntity):

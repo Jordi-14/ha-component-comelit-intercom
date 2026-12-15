@@ -3,7 +3,7 @@
 Run with: COMELIT_HOST=192.168.1.XX COMELIT_TOKEN=<token> pytest tests/test_integration.py -v -s
 Set COMELIT_PASSWORD to auto-extract token via HTTP backup.
 
-Video/door tests require:
+Video/audio tests require:
   1. The intercom screen to be awake (tap it — WiFi drops when idle).
   2. The HA comelit_intercom integration to be STOPPED or DISABLED. The device
      only accepts one CTPP session at a time; if HA is running with the
@@ -24,25 +24,6 @@ COMELIT_TOKEN = os.environ.get("COMELIT_TOKEN")
 COMELIT_PASSWORD = os.environ.get("COMELIT_PASSWORD", "comelit")
 
 pytestmark = pytest.mark.skipif(not COMELIT_HOST, reason="COMELIT_HOST not set (real device required)")
-
-
-@pytest.mark.asyncio
-async def test_extract_token():
-    """Extract token from device backup.
-
-    Useful for initial setup when no token is known yet. If COMELIT_TOKEN
-    is already set this test is skipped — the token is proven valid by the
-    other tests that use it directly.
-    """
-    if COMELIT_TOKEN:
-        pytest.skip("COMELIT_TOKEN already set — extraction not needed")
-    pytest.importorskip("aiohttp")
-    from custom_components.comelit_intercom.token import extract_token
-
-    token = await extract_token(COMELIT_HOST, password=COMELIT_PASSWORD)
-    assert len(token) == 32
-    assert all(c in "0123456789abcdef" for c in token)
-    print("Extracted token validated (redacted)")
 
 
 @pytest.mark.asyncio
@@ -82,32 +63,6 @@ async def test_get_config():
         print(f"Doors: {[d.name for d in config.doors]}")
         print(f"Cameras: {[c.name for c in config.cameras]}")
         assert config.apt_address
-    finally:
-        await client.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_open_door():
-    """Open the first door (CAREFUL: this actually opens a door!)."""
-    if not COMELIT_TOKEN:
-        pytest.skip("COMELIT_TOKEN not set")
-
-    from custom_components.comelit_intercom.auth import authenticate
-    from custom_components.comelit_intercom.client import IconaBridgeClient
-    from custom_components.comelit_intercom.config_reader import get_device_config
-    from custom_components.comelit_intercom.door import open_door
-    from custom_components.comelit_intercom.protocol import ICONA_BRIDGE_PORT
-
-    client = IconaBridgeClient(COMELIT_HOST)
-    await client.connect()
-    try:
-        await authenticate(client, COMELIT_TOKEN)
-        config = await get_device_config(client)
-        assert config.doors, "No doors found in config"
-        door = config.doors[0]
-        print(f"Opening door: {door.name}")
-        await open_door(COMELIT_HOST, ICONA_BRIDGE_PORT, COMELIT_TOKEN, client, config, door)
-        print(f"Control dispatched to {door.name}; verify the physical result")
     finally:
         await client.disconnect()
 
@@ -403,85 +358,6 @@ async def test_rtsp_server_streams_video():
         # Send TEARDOWN
         base_url = f"rtsp://127.0.0.1:{port}/intercom"
         rtsp_writer.write(f"TEARDOWN {base_url} RTSP/1.0\r\nCSeq: 6\r\nSession: 87654321\r\n\r\n".encode())
-        await rtsp_writer.drain()
-
-    finally:
-        if rtsp_writer:
-            rtsp_writer.close()
-        if session:
-            await session.stop()
-        await rtsp_server.stop()
-        await client.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_video_then_door_open():
-    """Start video, open a door mid-stream, verify video keeps flowing.
-
-    This exercises the highest-risk code path: async_open_door_on_ctpp
-    sends a 0x1840/0x000D on the live video CTPP channel without
-    interrupting the video session.
-    Wake the intercom screen before running.
-    """
-    if not COMELIT_TOKEN:
-        pytest.skip("COMELIT_TOKEN not set")
-
-    from custom_components.comelit_intercom.auth import authenticate
-    from custom_components.comelit_intercom.client import IconaBridgeClient
-    from custom_components.comelit_intercom.config_reader import get_device_config
-    from custom_components.comelit_intercom.rtsp_server import LocalRtspServer
-    from custom_components.comelit_intercom.video_call import VideoCallSession
-
-    client = IconaBridgeClient(COMELIT_HOST)
-    await client.connect()
-    rtsp_server = LocalRtspServer()
-    session = None
-    rtsp_writer = None
-    try:
-        await authenticate(client, COMELIT_TOKEN)
-        config = await get_device_config(client)
-        assert config.doors, "No doors in config — cannot test door open"
-        await _setup_ctpp(client, config)
-
-        url = await rtsp_server.start()
-        port = rtsp_server._rtsp_port
-
-        session = VideoCallSession(client, config, auto_timeout=False, rtsp_server=rtsp_server)
-        await session.start()
-        rtsp_server.mark_ready()
-
-        rtsp_reader, rtsp_writer = await _rtsp_play(url, port)
-
-        # Confirm video is flowing before the door open
-        pre_frames: list[bytes] = []
-        while len(pre_frames) < 5:
-            channel, payload = await _read_interleaved_frame(rtsp_reader)
-            if channel == 0:
-                pre_frames.append(payload)
-        print(f"\n{len(pre_frames)} video frames before door open")
-
-        # Open the door on the active CTPP channel
-        door = config.doors[0]
-        our_addr = f"{config.apt_address}{config.apt_subaddress}"
-        entrance_addr = config.caller_address or our_addr
-        print(f"Opening door '{door.name}' (output_index={door.output_index}) on CTPP")
-        await session.async_open_door_on_ctpp(our_addr, entrance_addr, door.output_index)
-        print(f"Control dispatched to {door.name}; verify the physical result")
-        print("Checking video continues...")
-
-        # Confirm video keeps flowing after the door open
-        post_frames: list[bytes] = []
-        while len(post_frames) < 5:
-            channel, payload = await _read_interleaved_frame(rtsp_reader)
-            if channel == 0:
-                post_frames.append(payload)
-        print(f"{len(post_frames)} video frames after door open — stream intact")
-
-        assert len(post_frames) == 5, "Video stopped after door open"
-
-        rtsp_writer.write(
-            f"TEARDOWN rtsp://127.0.0.1:{port}/intercom RTSP/1.0\r\nCSeq: 6\r\nSession: 87654321\r\n\r\n".encode()
-        )
         await rtsp_writer.drain()
 
     finally:

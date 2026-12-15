@@ -51,13 +51,13 @@ class TestSetup:
         assert kinds == {"ComelitConnectivitySensor", "ComelitRingingSensor"}
 
     @pytest.mark.asyncio
-    async def test_connectivity_only_without_doors(self):
+    async def test_core_sensors_exist_without_discovered_relays(self):
         entry = MagicMock()
         entry.runtime_data = _coordinator(doors=False)
         entry.entry_id = "entry"
         added: list = []
         await async_setup_entry(MagicMock(), entry, lambda e: added.extend(e))
-        assert [type(e).__name__ for e in added] == ["ComelitConnectivitySensor"]
+        assert [type(e).__name__ for e in added] == ["ComelitConnectivitySensor", "ComelitRingingSensor"]
 
 
 class TestConnectivity:

@@ -6,7 +6,6 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -28,8 +27,6 @@ async def async_setup_entry(
             ComelitAutomaticStillPreviewsSwitch(coordinator),
             ComelitSharedPanelModeSwitch(coordinator),
             ComelitRingVideoSwitch(coordinator),
-            ComelitAudioRecoverySwitch(coordinator),
-            ComelitFrameAcksSwitch(coordinator),
         ]
     )
 
@@ -110,21 +107,3 @@ class ComelitRingVideoSwitch(ComelitPanelOptionSwitch):
     option = "ring_video"
     _attr_translation_key = "ring_video"
     _attr_icon = "mdi:video-switch"
-
-
-class ComelitAudioRecoverySwitch(ComelitPanelOptionSwitch):
-    """Select audio re-offer for newly started manual calls."""
-
-    option = "audio_reoffer"
-    _attr_translation_key = "audio_recovery"
-    _attr_icon = "mdi:volume-sync"
-    _attr_entity_category = EntityCategory.CONFIG
-
-
-class ComelitFrameAcksSwitch(ComelitPanelOptionSwitch):
-    """Opt-in A/B for frame-derived empty-DATA acknowledgments."""
-
-    option = "frame_acks"
-    _attr_translation_key = "frame_acks"
-    _attr_icon = "mdi:swap-horizontal"
-    _attr_entity_category = EntityCategory.CONFIG

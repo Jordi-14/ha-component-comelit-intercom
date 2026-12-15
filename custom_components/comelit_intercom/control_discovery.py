@@ -36,7 +36,9 @@ def control_identity(control: dict[str, Any]) -> tuple[str, str, int, int | None
         str(control.get("control-type", CONTROL_TYPE_OPENDOOR)),
         str(control.get("apt-address", "")),
         int(control.get("output-index", -1)),
-        _coerce_int(control.get("module-index")),
+        (_coerce_int(control.get("module-index")) if control.get("module-index") is not None else 255)
+        if control.get("control-type") == CONTROL_TYPE_ACTUATOR
+        else None,
     )
 
 

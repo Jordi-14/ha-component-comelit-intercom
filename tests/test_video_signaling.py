@@ -387,7 +387,7 @@ class TestVideoSignalingFlow:
             # Send CTPP init (simulate what video_call.py does)
             from custom_components.comelit_intercom.protocol import encode_ctpp_init
 
-            init_payload = encode_ctpp_init("SB000006", 1)
+            init_payload = encode_ctpp_init("SB000006", 1, 0x11223344)
             await client.send_binary(ctpp, init_payload)
 
             writer.data.clear()  # Clear so we can check what's sent after

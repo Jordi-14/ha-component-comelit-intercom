@@ -34,10 +34,10 @@ async def async_setup_entry(
     entry: ComelitLocalConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up ring sensors — only when the device has an intercom."""
+    """Set up ring sensors — for the intercom."""
     coordinator = entry.runtime_data
     config = coordinator.device_config
-    if not config or not config.doors:
+    if config is None:
         return
     async_add_entities(
         [

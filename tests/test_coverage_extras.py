@@ -18,8 +18,6 @@ from custom_components.comelit_intercom.exceptions import ConnectionComelitError
 from custom_components.comelit_intercom.protocol import (
     HEADER_SIZE,
     MessageType,
-    decode_rtp_header,
-    encode_door_open_during_video,
     encode_header,
 )
 
@@ -82,106 +80,9 @@ def _open_channel(client: IconaBridgeClient, name: str = "TEST", ch_id: int = 42
 # ---------------------------------------------------------------------------
 
 
-class TestEncodeDoorDuringVideo:
-    def test_returns_bytes(self):
-        result = encode_door_open_during_video(
-            our_addr="SB000006",
-            entrance_addr="SB100001",
-            call_counter=0x00010101,
-            relay_index=1,
-        )
-        assert isinstance(result, bytes)
-
-    def test_starts_with_1840(self):
-        result = encode_door_open_during_video("SB000006", "SB100001", 0, 1)
-        msg_type = struct.unpack_from("<H", result, 0)[0]
-        assert msg_type == 0x1840
-
-    def test_relay_index_encoded(self):
-        result = encode_door_open_during_video("SB000006", "SB100001", 0, 5)
-        # buf layout: 0x1840(2) + counter(4) + ACTION(2) + 0x002D(2) + entr_b(10) = 20
-        relay = struct.unpack_from("<I", result, 20)[0]
-        assert relay == 5
-
-    def test_addresses_present_in_payload(self):
-        result = encode_door_open_during_video("SB000006", "SB100001", 0, 1)
-        assert b"SB000006" in result
-        assert b"SB100001" in result
-
-
-class TestDecodeRtpHeader:
-    def _make_packet(self, payload_type: int = 96, seq: int = 1, ts: int = 0, ssrc: int = 0) -> bytes:
-        icona = b"\x00\x06" + b"\x00" * 6  # 8-byte ICONA header
-        rtp = bytes(
-            [
-                0x80,  # V=2, P=0, X=0, CC=0
-                payload_type & 0x7F,
-                (seq >> 8) & 0xFF,
-                seq & 0xFF,
-                (ts >> 24) & 0xFF,
-                (ts >> 16) & 0xFF,
-                (ts >> 8) & 0xFF,
-                ts & 0xFF,
-                (ssrc >> 24) & 0xFF,
-                (ssrc >> 16) & 0xFF,
-                (ssrc >> 8) & 0xFF,
-                ssrc & 0xFF,
-            ]
-        )
-        return icona + rtp + b"\x00" * 4  # minimal payload
-
-    def test_parses_version(self):
-        pkt = self._make_packet()
-        hdr, _ = decode_rtp_header(pkt)
-        assert hdr.version == 2
-
-    def test_parses_payload_type(self):
-        pkt = self._make_packet(payload_type=96)
-        hdr, _ = decode_rtp_header(pkt)
-        assert hdr.payload_type == 96
-
-    def test_parses_sequence(self):
-        pkt = self._make_packet(seq=123)
-        hdr, _ = decode_rtp_header(pkt)
-        assert hdr.sequence == 123
-
-    def test_returns_payload(self):
-        pkt = self._make_packet()
-        _, payload = decode_rtp_header(pkt)
-        assert isinstance(payload, bytes)
-
-    def test_too_short_raises(self):
-        with pytest.raises(ValueError, match="too short"):
-            decode_rtp_header(b"\x00" * 5)
-
-
 # ---------------------------------------------------------------------------
 # token.py — hass=None path (standalone aiohttp session)
 # ---------------------------------------------------------------------------
-
-
-class TestExtractTokenNoHass:
-    @pytest.mark.asyncio
-    async def test_hass_none_uses_standalone_session(self):
-        from custom_components.comelit_intercom.token import extract_token
-
-        mock_session = AsyncMock()
-        mock_cm = MagicMock()
-        mock_cm.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_cm.__aexit__ = AsyncMock(return_value=False)
-
-        with (
-            patch("custom_components.comelit_intercom.token.aiohttp.ClientSession", return_value=mock_cm),
-            patch(
-                "custom_components.comelit_intercom.token._do_extract",
-                new_callable=AsyncMock,
-                return_value="deadbeef" * 4,
-            ) as mock_do,
-        ):
-            result = await extract_token("192.168.1.1", "comelit", 8080, hass=None)
-
-        assert result == "deadbeef" * 4
-        mock_do.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

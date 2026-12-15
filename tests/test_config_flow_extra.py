@@ -223,14 +223,14 @@ class TestReauthStep:
         flow._get_reauth_entry = lambda: mock_entry
 
         with patch(
-            "custom_components.comelit_intercom.config_flow.extract_token",
+            "custom_components.comelit_intercom.config_flow.provision_user",
             new_callable=AsyncMock,
             side_effect=RuntimeError("no backup"),
         ):
             result = await flow.async_step_reauth_confirm(user_input={"token": "", "password": "comelit"})
 
         assert result["type"] == "form"
-        assert result["errors"]["base"] == "token_extraction_failed"
+        assert result["errors"]["base"] == "provisioning_failed"
 
     @pytest.mark.asyncio
     async def test_reauth_confirm_os_error(self):
@@ -260,6 +260,8 @@ class TestReconfigureExtended:
         from custom_components.comelit_intercom.config_flow import ComelitLocalConfigFlow
 
         flow = ComelitLocalConfigFlow()
+        flow.hass = MagicMock()
+        flow.hass.config_entries.async_entries.return_value = []
         mock_entry = MagicMock()
         mock_entry.update_listeners = []
         mock_entry.data = {"host": HOST, "port": PORT, "http_port": 8080, "token": TOKEN}
@@ -271,7 +273,7 @@ class TestReconfigureExtended:
         flow = self._make_flow()
 
         with patch(
-            "custom_components.comelit_intercom.config_flow.extract_token",
+            "custom_components.comelit_intercom.config_flow.provision_user",
             new_callable=AsyncMock,
             side_effect=RuntimeError("no backup"),
         ):
@@ -280,7 +282,7 @@ class TestReconfigureExtended:
             )
 
         assert result["type"] == "form"
-        assert result["errors"]["base"] == "token_extraction_failed"
+        assert result["errors"]["base"] == "provisioning_failed"
 
     @pytest.mark.asyncio
     async def test_reconfigure_os_error(self):
@@ -408,14 +410,14 @@ class TestDhcpFlow:
         flow._discovered_host = HOST
 
         with patch(
-            "custom_components.comelit_intercom.config_flow.extract_token",
+            "custom_components.comelit_intercom.config_flow.provision_user",
             new_callable=AsyncMock,
             side_effect=RuntimeError("no backup"),
         ):
             result = await flow.async_step_dhcp_confirm(user_input={"token": "", "password": "comelit"})
 
         assert result["type"] == "form"
-        assert result["errors"]["base"] == "token_extraction_failed"
+        assert result["errors"]["base"] == "provisioning_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -446,13 +448,12 @@ class TestProvisioningInUserStep:
             "http_port": 8080,
             "token": "",
             "password": "comelit",
-            "create_dedicated_user": True,
         }
         data.update(overrides)
         return data
 
     @pytest.mark.asyncio
-    async def test_provisions_when_opted_in_and_no_token(self):
+    async def test_password_setup_provisions_its_own_identity(self):
         """The provisioned token is what gets stored."""
         flow = self._make_flow()
         client = _mock_client()
@@ -464,14 +465,12 @@ class TestProvisioningInUserStep:
                 new_callable=AsyncMock,
                 return_value=minted,
             ) as provision,
-            patch("custom_components.comelit_intercom.config_flow.extract_token", new_callable=AsyncMock) as extract,
             patch("custom_components.comelit_intercom.config_flow.IconaBridgeClient", return_value=client),
             patch("custom_components.comelit_intercom.config_flow.authenticate", new_callable=AsyncMock),
         ):
             result = await flow.async_step_user(user_input=self._user_input())
 
         provision.assert_awaited_once()
-        extract.assert_not_called()  # provisioning replaces extraction
         assert result["type"] == "create_entry"
         assert result["data"]["token"] == minted
 
@@ -507,27 +506,6 @@ class TestProvisioningInUserStep:
         assert result["type"] == "create_entry"
         assert result["data"]["token"] == TOKEN
 
-    @pytest.mark.asyncio
-    async def test_opt_out_falls_back_to_extraction(self):
-        flow = self._make_flow()
-        client = _mock_client()
-
-        with (
-            patch("custom_components.comelit_intercom.config_flow.provision_user", new_callable=AsyncMock) as provision,
-            patch(
-                "custom_components.comelit_intercom.config_flow.extract_token",
-                new_callable=AsyncMock,
-                return_value=TOKEN,
-            ) as extract,
-            patch("custom_components.comelit_intercom.config_flow.IconaBridgeClient", return_value=client),
-            patch("custom_components.comelit_intercom.config_flow.authenticate", new_callable=AsyncMock),
-        ):
-            result = await flow.async_step_user(user_input=self._user_input(create_dedicated_user=False))
-
-        provision.assert_not_called()
-        extract.assert_awaited_once()
-        assert result["data"]["token"] == TOKEN
-
 
 @pytest.fixture(autouse=True)
 def config_device_metadata():
@@ -554,3 +532,42 @@ async def test_optional_external_ring_sensor_can_be_cleared_or_replaced(sensor):
     result = await flow.async_step_init(submitted)
     assert result["data"].get("incoming_call_sensor") == sensor
     assert result["data"]["ring_video"] is False
+
+
+async def test_two_bridges_with_the_same_apartment_address_do_not_share_an_identity():
+    from custom_components.comelit_intercom.config_flow import ComelitLocalConfigFlow
+    from custom_components.comelit_intercom.models import DeviceConfig
+
+    flow = ComelitLocalConfigFlow()
+    flow.hass = MagicMock()
+    flow.context = {}
+    flow.hass.config_entries.async_entries.return_value = [
+        MagicMock(entry_id="other", data={"host": "192.0.2.1", "device_id": "SB000001"})
+    ]
+    flow.async_set_unique_id = AsyncMock()
+    flow._abort_if_unique_id_configured = MagicMock()
+    client = _mock_client()
+    with (
+        patch("custom_components.comelit_intercom.config_flow.IconaBridgeClient", return_value=client),
+        patch("custom_components.comelit_intercom.config_flow.authenticate", new=AsyncMock()),
+        patch(
+            "custom_components.comelit_intercom.config_flow.get_device_config",
+            new=AsyncMock(return_value=DeviceConfig(apt_address="SB000001")),
+        ),
+    ):
+        result = await flow.async_step_user({"host": "192.0.2.2", "token": "a" * 32})
+    assert result["type"] == "create_entry"
+    flow.async_set_unique_id.assert_awaited_once_with("192.0.2.2")
+
+
+async def test_duplicate_host_is_rejected_before_device_user_creation():
+    from custom_components.comelit_intercom.config_flow import ComelitLocalConfigFlow
+
+    flow = ComelitLocalConfigFlow()
+    flow.hass = MagicMock()
+    flow.context = {}
+    flow.hass.config_entries.async_entries.return_value = [MagicMock(entry_id="existing", data={"host": HOST})]
+    with patch("custom_components.comelit_intercom.config_flow.provision_user", new=AsyncMock()) as create:
+        result = await flow.async_step_user({"host": HOST, "token": "", "password": "secret"})
+    assert result["type"] == "abort" and result["reason"] == "already_configured"
+    create.assert_not_awaited()

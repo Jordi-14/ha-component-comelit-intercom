@@ -4,9 +4,9 @@ pytest-asyncio>=1.5,<2
 pytest-cov>=7,<8
 pytest-socket>=0.7
 pytest-subtests>=0.15
-PyTurboJPEG>=2.6.1
-av>=16,<20
-numpy>=2.3
+PyTurboJPEG==1.8.3
+av==19.0.2
+numpy==2.3.2
 ruff>=0.17,<0.18
 mypy>=2.4,<3
 ha-ffmpeg==3.2.2

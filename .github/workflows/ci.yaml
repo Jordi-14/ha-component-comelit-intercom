@@ -11,6 +11,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.14'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: pip install -r requirements-dev.txt
       - run: ruff check custom_components/comelit_intercom
       - run: ruff format --check custom_components/comelit_intercom tests

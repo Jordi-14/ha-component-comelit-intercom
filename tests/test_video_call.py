@@ -152,7 +152,7 @@ class TestCleanup:
         from custom_components.comelit_intercom.video_call import VideoCallSession
 
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._timeout_task = None
@@ -186,7 +186,7 @@ class TestCleanup:
     async def test_cleanup_cancels_timeout_task(self):
         """_cleanup must cancel the timeout task."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._rtp_receiver = None
@@ -217,7 +217,7 @@ class TestCleanup:
     async def test_cleanup_cancels_ctpp_task(self):
         """_cleanup must cancel the ctpp monitor task."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._rtp_receiver = None
@@ -248,7 +248,7 @@ class TestCleanup:
     async def test_cleanup_is_idempotent(self):
         """Calling _cleanup twice must not raise."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._timeout_task = None
@@ -266,7 +266,7 @@ class TestCleanup:
     async def test_stop_callable_when_inactive(self):
         """stop() must not raise even when the session was never active."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = False
         session._timeout_task = None
         session._tcp_task = None
@@ -284,7 +284,7 @@ class TestCtppMonitorLoop:
 
     def _make_session(self) -> VideoCallSession:
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._timeout_task = None
@@ -575,7 +575,7 @@ class TestAckDeviceRtpcLink:
 
     def _make_session(self) -> VideoCallSession:
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._timeout_task = None
@@ -682,7 +682,7 @@ class TestInlineReestablish:
     """Tests for _inline_reestablish — the CALL_END renewal sequence."""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("quality", ["compatible", "high"])
+    @pytest.mark.parametrize("quality", ["native", "high"])
     async def test_reestablish_sends_rtpc_link_and_video_config(self, quality):
         """_inline_reestablish must send RTPC_LINK (0x1840/0x000A) followed
         by VIDEO_CONFIG (0x1840 prefix) to re-establish the media session.
@@ -807,52 +807,6 @@ class TestInlineReestablish:
 # ---------------------------------------------------------------------------
 
 
-class TestAsyncOpenDoorOnCtpp:
-    """Tests for async_open_door_on_ctpp — door open on the active video CTPP."""
-
-    def _make_session(self) -> VideoCallSession:
-        session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
-        session._active = True
-        session._starting = False
-        session._call_counter = 0x10000000
-        session._ctpp_lock = asyncio.Lock()
-        mock_client = MagicMock()
-        mock_client.send_binary = AsyncMock()
-        session._client = mock_client
-        return session
-
-    @pytest.mark.asyncio
-    async def test_happy_path_sends_door_open(self):
-        """Happy path: sends door-open payload and increments counter."""
-        session = self._make_session()
-        session._client.get_channel = MagicMock(return_value=MagicMock())
-
-        await session.async_open_door_on_ctpp("SB0000061", "SB100001", 0)
-
-        session._client.send_binary.assert_called_once()
-        assert session._call_counter == 0x10000000 + _CTR_INCR_BYTE4
-
-    @pytest.mark.asyncio
-    async def test_raises_when_ctpp_none(self):
-        """Raises RuntimeError when CTPP channel is not open."""
-        session = self._make_session()
-        session._client.get_channel = MagicMock(return_value=None)
-
-        with pytest.raises(RuntimeError, match="No active video CTPP channel"):
-            await session.async_open_door_on_ctpp("SB0000061", "SB100001", 0)
-
-    @pytest.mark.asyncio
-    async def test_raises_when_not_active(self):
-        """Raises RuntimeError when the session is not active."""
-        session = self._make_session()
-        session._active = False
-        session._client.get_channel = MagicMock(return_value=MagicMock())
-
-        with pytest.raises(RuntimeError, match="No active video CTPP channel"):
-            await session.async_open_door_on_ctpp("SB0000061", "SB100001", 0)
-
-
 # ---------------------------------------------------------------------------
 # Group B — _auto_timeout_loop
 # ---------------------------------------------------------------------------
@@ -863,7 +817,7 @@ class TestAutoTimeoutLoop:
 
     def _make_session(self, on_timeout=None) -> VideoCallSession:
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._inbound = False
@@ -989,7 +943,7 @@ class TestRunCodecExchange:
     async def test_breaks_on_timeout(self):
         """Timeout (no response) breaks the loop and returns the counter unchanged."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         mock_client = self._make_client([None])
 
         result = await session._run_codec_exchange(mock_client, MagicMock(), "SB0000061", "SB100001", 0x1234)
@@ -1003,7 +957,7 @@ class TestRunCodecExchange:
         import struct
 
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         skip_msg = struct.pack("<H", 0x1800) + struct.pack("<I", 0) + struct.pack(">H", 0)
         mock_client = self._make_client([skip_msg, None])
 
@@ -1017,7 +971,7 @@ class TestRunCodecExchange:
         import struct
 
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         msg_0008 = struct.pack("<H", 0x1840) + struct.pack("<I", 0) + struct.pack(">H", 0x0008)
         msg_accept = struct.pack("<H", 0x1840) + struct.pack("<I", 0) + struct.pack(">H", 0x0002)
         mock_client = self._make_client([msg_0008, msg_accept])
@@ -1033,7 +987,7 @@ class TestRunCodecExchange:
         import struct
 
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         unknown_msg = struct.pack("<H", 0x1840) + struct.pack("<I", 0) + struct.pack(">H", 0x0099)
         mock_client = self._make_client([unknown_msg, None])
 
@@ -1111,7 +1065,7 @@ class TestCtppMonitorLoopRarePaths:
 
     def _make_session(self, on_call_end=None) -> VideoCallSession:
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._timeout_task = None
@@ -1216,7 +1170,7 @@ class TestSendAnswerSequence:
     @staticmethod
     def _make_session(initial_counter: int = 0x01000000) -> VideoCallSession:
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._ctpp_lock = asyncio.Lock()
         session._call_counter = initial_counter
         session._rtp_receiver = None
@@ -1324,7 +1278,7 @@ class TestRunAnswerSequenceWrapper:
     async def test_exception_from_send_is_swallowed(self):
         """Exception in _send_answer_sequence is caught and logged, not re-raised."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._ctpp_lock = asyncio.Lock()
         session._call_counter = 0
 
@@ -1357,7 +1311,7 @@ class TestCleanupCtppSkip:
     async def test_ctpp_and_cspb_not_removed_when_not_owned(self):
         """CTPP and CSPB are skipped in remove_channel when the session did not open them."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._timeout_task = None
@@ -1493,7 +1447,7 @@ class TestStart:
     def _make_session(self, config, mock_client, *, auto_timeout: bool = False, rtsp_server=None) -> VideoCallSession:
         """Build a VideoCallSession from mocks, bypassing __init__."""
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._client = mock_client
         session._config = config
         session._auto_timeout = auto_timeout
@@ -1512,25 +1466,15 @@ class TestStart:
         return session
 
     @pytest.mark.asyncio
-    async def test_caller_address_none_uses_our_addr_as_entrance(self):
-        """When caller_address is None a warning is logged and start() still succeeds.
+    async def test_missing_entrance_never_guesses_or_places_a_call(self):
+        from custom_components.comelit_intercom.exceptions import VideoCallError
 
-        Coverage: line 225 (_LOGGER.warning when entrance-address-book is empty).
-        """
-        config, mock_client, mock_receiver, mock_rtsp = self._make_mocks(caller_address=None)
-        session = self._make_session(config, mock_client)
-        mock_ctpp_init = AsyncMock()
-
-        with (
-            patch("custom_components.comelit_intercom.video_call.RtpReceiver", return_value=mock_receiver),
-            patch("custom_components.comelit_intercom.video_call.LocalRtspServer", return_value=mock_rtsp),
-            patch("custom_components.comelit_intercom.video_call.ctpp_init_sequence", mock_ctpp_init),
-        ):
-            result = await session.start()
-
-        assert result is mock_receiver
-        assert session.active is True
-        await session.stop()
+        config, client, receiver, rtsp = self._make_mocks()
+        config.caller_address = ""
+        session = self._make_session(config, client)
+        with pytest.raises(VideoCallError):
+            await session.start()
+        client.send_binary.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_missing_call_init_ack_does_not_abort_the_call(self):
@@ -1779,7 +1723,7 @@ class TestStartInbound:
 
     def _make_session(self, config, mock_client, *, rtsp_server=None) -> VideoCallSession:
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._client = mock_client
         session._config = config
         session._auto_timeout = False
@@ -1804,7 +1748,7 @@ class TestStartInbound:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("quality", "width", "height", "fps"),
-        [("compatible", 320, 240, 16), ("480p", 800, 480, 16), ("high", 1024, 608, 25)],
+        [("native", 320, 240, 16), ("480p", 800, 480, 16), ("high", 1024, 608, 25)],
     )
     async def test_start_inbound_returns_receiver_and_sets_active(self, quality, width, height, fps):
         """start_inbound returns the receiver and sets session.active=True."""
@@ -2132,7 +2076,7 @@ class TestAnswerInbound:
         mock_receiver.start_audio_sender = MagicMock()
 
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._device_rtpc_req_id = device_rtpc_req_id
@@ -2179,9 +2123,9 @@ class TestAnswerInbound:
         sent_payloads = [c.args[1] for c in calls]
 
         # SETUP_ACK is the first send (seq + 1; no peer ack tracked yet)
-        from custom_components.comelit_intercom.protocol import encode_setup_ack
+        from custom_components.comelit_intercom.protocol import encode_call_accepted
 
-        assert sent_payloads[0] == encode_setup_ack(our_addr, our_base, 0x00110000)
+        assert sent_payloads[0] == encode_call_accepted(our_addr, our_base, 0x00110000)
 
         # Transform-based ACKs for 0x000A and 0x000E
         from custom_components.comelit_intercom.protocol import encode_call_response_ack
@@ -2321,7 +2265,7 @@ class TestAnswerInbound:
 class TestForwardRing:
     def _make_session(self, on_ring=None) -> VideoCallSession:
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._client = None
@@ -2452,7 +2396,7 @@ class TestForwardRing:
 class TestForwardRingFloorTag:
     def _session(self, on_ring):
         session = VideoCallSession.__new__(VideoCallSession)
-        session._video_quality = "compatible"
+        session._video_quality = "native"
         session._active = True
         session._starting = False
         session._client = None
@@ -2497,7 +2441,7 @@ class TestForwardRingFloorTag:
 
 def _bare_session() -> VideoCallSession:
     session = VideoCallSession.__new__(VideoCallSession)
-    session._video_quality = "compatible"
+    session._video_quality = "native"
     session._active = True
     session._starting = False
     session._client = None
@@ -2680,3 +2624,17 @@ async def test_call_end_before_first_media_never_renegotiates_or_restarts():
     session._inline_reestablish.assert_not_awaited()
     restart.assert_not_called()
     assert not session._recover_stalled_video(0)
+
+
+async def test_cancelled_outbound_start_releases_unpublished_media():
+    config, client, receiver, rtsp = TestStart()._make_mocks()
+    session = TestStart()._make_session(config, client)
+    receiver.start_control = AsyncMock(side_effect=asyncio.CancelledError)
+    with (
+        patch("custom_components.comelit_intercom.video_call.RtpReceiver", return_value=receiver),
+        patch("custom_components.comelit_intercom.video_call.LocalRtspServer", return_value=rtsp),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await session.start()
+    receiver.stop.assert_awaited()
+    assert session.active is False

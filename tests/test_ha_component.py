@@ -36,7 +36,12 @@ def _make_config() -> DeviceConfig:
 
 def _make_hass() -> MagicMock:
     hass = MagicMock()
-    hass.data = {}
+    response = MagicMock(status=200)
+    transport = MagicMock()
+    transport.__aenter__ = AsyncMock(return_value=response)
+    transport.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock(put=MagicMock(return_value=transport), delete=MagicMock(return_value=transport))
+    hass.data = {"go2rtc": MagicMock(session=session, url="http://127.0.0.1:1984")}
     hass.config_entries = MagicMock()
     hass.config_entries.async_forward_entry_setups = AsyncMock()
     hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
@@ -540,7 +545,7 @@ class TestConfigFlow:
                 new_callable=AsyncMock,
             ),
             patch(
-                "custom_components.comelit_intercom.config_flow.extract_token",
+                "custom_components.comelit_intercom.config_flow.provision_user",
                 new_callable=AsyncMock,
                 return_value="extracted_token_123",
             ),
@@ -566,7 +571,7 @@ class TestConfigFlow:
                 new_callable=AsyncMock,
             ),
             patch(
-                "custom_components.comelit_intercom.config_flow.extract_token",
+                "custom_components.comelit_intercom.config_flow.provision_user",
                 new_callable=AsyncMock,
                 side_effect=RuntimeError("no backup"),
             ),
@@ -574,7 +579,7 @@ class TestConfigFlow:
             result = await flow.async_step_user(self._base_input(token=""))
 
         assert result["type"] == "form"
-        assert result["errors"]["base"] == "token_extraction_failed"
+        assert result["errors"]["base"] == "provisioning_failed"
 
 
 # ===========================================================================
@@ -635,7 +640,7 @@ class TestSetupUnload:
     async def test_setup_entry_fails_raises_config_entry_not_ready(self):
         """Connection timeout → ConfigEntryNotReady raised."""
         from custom_components.comelit_intercom import async_setup_entry
-        from tests.conftest import _ConfigEntryNotReady
+        from homeassistant.exceptions import ConfigEntryNotReady as _ConfigEntryNotReady
 
         hass = _make_hass()
         entry = MagicMock()
@@ -715,7 +720,7 @@ class TestSetupEntryErrors:
     async def test_setup_entry_auth_error_raises_config_entry_auth_failed(self):
         from custom_components.comelit_intercom import async_setup_entry
         from custom_components.comelit_intercom.exceptions import AuthenticationError
-        from tests.conftest import _ConfigEntryAuthFailed
+        from homeassistant.exceptions import ConfigEntryAuthFailed as _ConfigEntryAuthFailed
 
         hass = _make_hass()
         entry = MagicMock()
@@ -738,7 +743,7 @@ class TestSetupEntryErrors:
     @pytest.mark.asyncio
     async def test_setup_entry_generic_exception_raises_config_entry_not_ready(self):
         from custom_components.comelit_intercom import async_setup_entry
-        from tests.conftest import _ConfigEntryNotReady
+        from homeassistant.exceptions import ConfigEntryNotReady as _ConfigEntryNotReady
 
         hass = _make_hass()
         entry = MagicMock()

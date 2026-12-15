@@ -12,8 +12,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .coordinator import ComelitLocalConfigEntry, ComelitLocalCoordinator
 from .entity import ComelitEntity
-from .entity_migration import door_unique_id
 from .exceptions import VideoCallError
+from .identity import door_unique_id
 from .models import Door
 
 _LOGGER = logging.getLogger(__name__)
