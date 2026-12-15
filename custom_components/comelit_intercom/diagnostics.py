@@ -28,6 +28,10 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
                 "apt_subaddress": coordinator.device_config.apt_subaddress,
                 "caller_address": coordinator.device_config.caller_address,
                 "door_count": len(coordinator.device_config.doors),
+                "door_ids": [
+                    {"id": door.id, "name": door.name, "is_actuator": door.is_actuator}
+                    for door in coordinator.device_config.doors
+                ],
                 "camera_count": len(coordinator.device_config.cameras),
             }
             if coordinator.device_config
@@ -60,6 +64,18 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
                 else None
             ),
             "media_recovery_attempts": len(coordinator._media_recovery_attempts),
+        },
+        "optional_features": {
+            "native_entrance_count": len(coordinator.device_config.entrances) if coordinator.device_config else 0,
+            "clip_active": coordinator.clip_recorder.active,
+            "clip_result": coordinator.clip_recorder.last_result,
+            "visitor_access_mode": coordinator.visitor_access.mode
+            if time.monotonic() < coordinator.visitor_access.expires_at
+            else "off",
+            "visitor_access_result": coordinator.visitor_access.last_result,
+            "selector_phase": getattr(coordinator, "_selector_phase", "idle"),
+            "selector_probe_results": getattr(coordinator, "_selector_probe_results", []),
+            "consumer_failed_starts": len(getattr(coordinator, "_consumer_failures", [])),
         },
         "video": {
             "requested_quality": entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),

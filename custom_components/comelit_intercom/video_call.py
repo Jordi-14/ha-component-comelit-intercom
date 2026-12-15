@@ -107,6 +107,9 @@ class VideoCallSession:
     _protocol_profile = "6701w"
     _selector_handshake = False
     _answer_task: asyncio.Task[None] | None = None
+    _frame_acks = False
+    _audio_requested = True
+    _entrance_address: str | None = None
 
     def __init__(
         self,
@@ -124,6 +127,9 @@ class VideoCallSession:
         registration_ack_ts: int = 0,
         on_ctpp_init: Callable[[int], None] | None = None,
         audio_reoffer: bool = True,
+        enable_audio: bool = True,
+        frame_acks: bool = False,
+        entrance_address: str | None = None,
         on_media_reestablished: Callable[[], None] | None = None,
     ) -> None:
         if video_quality not in VIDEO_QUALITY_PROFILES:
@@ -146,6 +152,9 @@ class VideoCallSession:
         self._on_release = on_release
         self._config = config
         self._audio_reoffer = audio_reoffer
+        self._audio_requested = enable_audio
+        self._frame_acks = frame_acks
+        self._entrance_address = entrance_address
         self._auto_timeout = auto_timeout
         self._external_rtsp = rtsp_server is not None
         self._on_call_end = on_call_end
@@ -197,7 +206,7 @@ class VideoCallSession:
     @property
     def manual_audio_used(self) -> bool:
         """Whether this outbound session enabled the panel's audio channel."""
-        return not self._inbound and bool(self._device_rtpc_req_id)
+        return not self._inbound and bool(self._device_rtpc_req_id or getattr(self, "_audio_voice_sent", False))
 
     @property
     def rtp_receiver(self) -> RtpReceiver | None:
@@ -428,7 +437,7 @@ class VideoCallSession:
             # entrance_addr = the entrance panel address from entrance-address-book.
             # This appears as the SECOND address in call-phase messages (PCAP-verified).
             # For init-phase ACKs, we use apt_addr (without sub) as second address.
-            entrance_addr = self._config.caller_address or our_addr
+            entrance_addr = self._entrance_address or self._config.caller_address or our_addr
             self._outbound_entrance = entrance_addr
             if not self._config.caller_address:
                 _LOGGER.warning(
@@ -687,7 +696,7 @@ class VideoCallSession:
 
             # Activate manual-view audio after video starts. The device's
             # microphone RTPC is already open; the extended peer enables it.
-            if got_media:
+            if got_media and self._audio_requested:
                 self._answer_task = asyncio.create_task(
                     self._run_answer_sequence(
                         client,
@@ -1137,6 +1146,10 @@ class VideoCallSession:
         Inbound answers still require the captured device timestamp transform.
         The caller holds _ctpp_lock so door/peer messages cannot reuse a counter.
         """
+        if self._frame_acks and len(data) >= 32 and int.from_bytes(data[6:8], "big") == 0:
+            # Empty DATA does not consume a sequence number. Its ACK echoes
+            # the peer's next expected seq without advancing either counter.
+            return fin_word(int.from_bytes(data[2:6], "little"))
         if self._inbound:
             return _transform_device_ts(struct.unpack_from("<I", data, 2)[0])
         self._call_counter = advance_call_sequence(self._call_counter)
@@ -1263,13 +1276,17 @@ class VideoCallSession:
 
         # A new call needs an initial audio peer, just as manual self-view
         # does. The app's 0x1860/flag=0 peer belongs to hangup, not answer.
-        call_counter = await self._enable_call_audio(
-            client, ctpp, our_addr, entrance_addr, rtpc1_server_id, call_counter
-        )
+        if self._audio_requested:
+            call_counter = await self._enable_call_audio(
+                client, ctpp, our_addr, entrance_addr, rtpc1_server_id, call_counter
+            )
+        else:
+            call_counter = await self._send_initial_acceptance(ctpp, our_addr, entrance_addr, call_counter)
         self.renewal_count = getattr(self, "renewal_count", 0) + 1
         self._note("renewed", audio_handle=rtpc1_server_id, video_handle=media_req_id)
         self._outbound_device_rtpc = device_rtpc
-        self._start_outbound_audio()
+        if self._audio_requested:
+            self._start_outbound_audio()
 
         # 9. Drain stale RTSP queues while keeping RTP seq/ts monotonic
         if self._rtsp_server:
@@ -1287,6 +1304,27 @@ class VideoCallSession:
         await self._client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance, counter, prefix=0x1840))
         _LOGGER.debug("Sent selector/6701W initial ZERO, counter=0x%08X", counter)
         return counter
+
+    @property
+    def entrance_address(self) -> str:
+        return self._outbound_entrance
+
+    async def async_enable_manual_audio(self) -> None:
+        """Upgrade a video-only owned view without opening a different call."""
+        if self._inbound or self._audio_requested:
+            return
+        ctpp = self._client.get_channel("CTPP")
+        if not self._active or ctpp is None:
+            raise VideoCallError(translation_domain=DOMAIN, translation_key="video_call_failed")
+        async with self._ctpp_lock:
+            if self._audio_requested:
+                return
+            self._audio_requested = True
+            our_addr = f"{self._config.apt_address}{self._config.apt_subaddress}"
+            self._call_counter = await self._enable_call_audio(
+                self._client, ctpp, our_addr, self._outbound_entrance, self._rtpc1_server_id, self._call_counter
+            )
+        self._start_outbound_audio()
 
     async def _run_answer_sequence(
         self,
@@ -1367,6 +1405,7 @@ class VideoCallSession:
         """
         counter = advance_call_sequence(counter)
         await client.send_binary(ctpp, encode_answer_peer(our_addr, entrance_addr, counter, extended=True))
+        self._audio_voice_sent = True
         if getattr(self, "_audio_reoffer", True):
             counter = advance_call_sequence(counter)
             await client.send_binary(ctpp, encode_rtpc_link(our_addr, entrance_addr, audio_handle, counter))
@@ -1401,6 +1440,7 @@ class VideoCallSession:
         Other phones remain ringing. Call answer_inbound() to actually answer.
         """
         self._inbound = True
+        self._outbound_entrance = entrance_addr
         self._registration_ack_ts = renewal_ack_ts
         client = self._client
         try:

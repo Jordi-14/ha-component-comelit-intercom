@@ -10,7 +10,7 @@ from .channels import ChannelType, ViperMessageId
 from .client import IconaBridgeClient
 from .control_discovery import CONTROL_TYPE_ACTUATOR, extract_controls_from_vip
 from .exceptions import ProtocolError
-from .models import Camera, DeviceConfig, Door
+from .models import Camera, DeviceConfig, Door, NativeEntrance
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,8 +77,25 @@ def _parse_config(data: dict[str, Any]) -> DeviceConfig:
     entrance_book = user_params.get("entrance-address-book", [])
     if isinstance(entrance_book, dict):
         entrance_book = [entrance_book]
+    elif not isinstance(entrance_book, list):
+        entrance_book = []
+    seen: set[str] = set()
+    for item in entrance_book:
+        if not isinstance(item, dict):
+            continue
+        address = item.get("apt-address")
+        if (
+            isinstance(address, str)
+            and address
+            and len(address) <= 10
+            and address.isascii()
+            and "\x00" not in address
+            and address not in seen
+        ):
+            config.entrances.append(NativeEntrance(address, str(item.get("name") or f"Entrance {len(seen) + 1}")))
+            seen.add(address)
     if entrance_book:
-        config.caller_address = entrance_book[0].get("apt-address", "")
+        config.caller_address = config.entrances[0].address if config.entrances else ""
         _LOGGER.debug("Caller address from entrance-address-book: %s", config.caller_address)
 
     for index, item in enumerate(extract_controls_from_vip(vip)):

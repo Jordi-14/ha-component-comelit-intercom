@@ -26,6 +26,8 @@ from webrtc_models import RTCIceCandidateInit
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from .video_call import VideoCallSession
+
 try:  # HA 2026.11+: lets the built-in camera dialog offer a microphone
     from homeassistant.components.camera import (  # type: ignore[attr-defined,unused-ignore]
         CameraEntityCapabilities,
@@ -73,6 +75,12 @@ async def async_setup_entry(
     # Add intercom camera if there are doors (i.e. the device has an intercom)
     if config is not None:
         entities.append(ComelitIntercomCamera(coordinator, entry.entry_id))
+        if entry.options.get("native_entrances", False):
+            entities.extend(
+                ComelitIntercomCamera(coordinator, entry.entry_id, entrance.address, entrance.name)
+                for entrance in config.entrances
+                if entrance.address != config.caller_address
+            )
         entity_platform.async_get_current_platform().async_register_entity_service(
             "set_microphone_gain", {vol.Required("gain"): vol.In(MICROPHONE_GAIN_PROFILES)}, "async_set_microphone_gain"
         )
@@ -138,11 +146,17 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self,
         coordinator: ComelitLocalCoordinator,
         entry_id: str,
+        entrance_address: str | None = None,
+        entrance_name: str | None = None,
     ) -> None:
         """Initialize the intercom camera entity."""
         super().__init__(coordinator, entry_id)
         Camera.__init__(self)
         self._attr_unique_id = f"{coordinator.config_entry.unique_id or coordinator.host}_intercom_camera"
+        self._entrance_address = entrance_address
+        if entrance_address is not None:
+            self._attr_unique_id += f"_entrance_{entrance_address}"
+            self._attr_name = entrance_name or entrance_address
         # Talk-back goes browser mic → WebRTC → go2rtc → our RTSP ONVIF
         # backchannel → device RTPC.  Declaring it lets HA 2026.11's own
         # more-info dialog show a mic (WebRTC only, behind the Labs
@@ -158,9 +172,12 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         # Client candidates that trickle in while the intercom call is still
         # starting (before the go2rtc session exists): session_id -> candidates
         self._pending_candidates: dict[str, list[str]] = {}
+        self._viewer_intents: dict[str, object] = {}
+        self._stream_intent = object()
         # True while the running call was started by a WebRTC viewer (not a
         # ring or the Start button), so closing the last viewer may end it.
         self._viewer_started_video = False
+        self._owned_session: VideoCallSession | None = None
         self._last_image: bytes | None = None
         self._last_image_at = 0.0
         self._ring_still_until = 0.0
@@ -189,7 +206,26 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         locks onto the transport it picked at first stream_source() call —
         MJPEG if the session wasn't ready yet — and never upgrades.
         """
-        return self.coordinator.video_session is not None
+        return self._matching_session() is not None
+
+    def _matching_session(self) -> VideoCallSession | None:
+        session = self.coordinator.video_session
+        target = getattr(session, "entrance_address", None)
+        if self._entrance_address is not None and isinstance(target, str) and target != self._entrance_address:
+            return None
+        if (
+            self._entrance_address is None
+            and isinstance(target, str)
+            and target
+            and target != (self.coordinator.device_config.caller_address if self.coordinator.device_config else "")
+        ):
+            return None
+        return session
+
+    async def _ensure_target_video(self) -> bool:
+        if self._entrance_address is None:
+            return await self.coordinator.async_ensure_video()
+        return await self.coordinator.async_ensure_video(entrance_address=self._entrance_address)
 
     async def stream_source(self) -> str | None:
         """Return the RTSP URL, starting the intercom call if none is running.
@@ -207,22 +243,27 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         """
         if self.coordinator.shared_panel_mode is True and not self._pending_candidates and not self._webrtc_sessions:
             return None
-        if self.coordinator.video_session is not None:
+        if self._matching_session() is not None:
+            self.coordinator._stream_intents[self._stream_intent] = time.monotonic() + STREAM_CONNECT_GRACE
             return self.coordinator.rtsp_url
         try:
-            started = await self.coordinator.async_ensure_video()
+            started = await self._ensure_target_video()
         except Exception as err:
             _LOGGER.warning("Could not start intercom video for stream consumer: %s", err)
             return None
         if self.coordinator.video_session is None:
             return None
         if started:
+            self._owned_session = self.coordinator.video_session
             self._schedule_stream_idle_hangup()
+        self.coordinator._stream_intents[self._stream_intent] = time.monotonic() + STREAM_CONNECT_GRACE
         return self.coordinator.rtsp_url
 
     async def async_camera_image(self, width: int | None = None, height: int | None = None) -> bytes | None:
         """Serve cached previews, opening only a short session when permitted."""
-        session = self.coordinator.video_session
+        session = self._matching_session()
+        if self.coordinator.video_session is not None and session is None:
+            return self._last_image or PLACEHOLDER_JPEG
         if session is not None and session.active and session.rtp_receiver is not None:
             try:
                 async with asyncio.timeout(2.0):
@@ -245,10 +286,15 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
             return self._last_image or PLACEHOLDER_JPEG
 
     async def _refresh_snapshot(self) -> bytes | None:
-        owned = self.coordinator.video_session is None
+        owned = False
         session = None
         try:
-            session = await self.coordinator.async_start_video(by_user=True)
+            owned = await self.coordinator.async_ensure_video(
+                enable_audio=False, entrance_address=self._entrance_address
+            )
+            session = self.coordinator.video_session
+            if session is None:
+                return self._last_image or PLACEHOLDER_JPEG
             if session.rtp_receiver is not None:
                 async with asyncio.timeout(8.0):
                     frame = await session.rtp_receiver.get_jpeg_frame()
@@ -268,6 +314,14 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                     # WebRTC offer. Transfer this short call to those viewers
                     # so their final close still releases the intercom.
                     self._viewer_started_video = True
+                    self._owned_session = session
+                elif (
+                    (self.coordinator.rtsp_server is not None and self.coordinator.rtsp_server.client_count > 0)
+                    or bool(self.coordinator._viewer_intents)
+                    or any(deadline > time.monotonic() for deadline in self.coordinator._stream_intents.values())
+                ):
+                    self._owned_session = session
+                    self._schedule_stream_idle_hangup()
                 else:
                     await self.coordinator.async_stop_video()
         return self._last_image or PLACEHOLDER_JPEG
@@ -280,6 +334,10 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
 
     async def async_will_remove_from_hass(self) -> None:
         """Unregister callbacks when entity is removed."""
+        for session_id in list(self._viewer_intents):
+            self.close_webrtc_session(session_id)
+        self.coordinator._stream_intents.pop(self._stream_intent, None)
+        self._cancel_hangup()
         if self._snapshot_task is not None:
             self._snapshot_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -297,7 +355,8 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         if self._stream_hangup_task is not None:
             self._stream_hangup_task.cancel()
             self._stream_hangup_task = None
-        await self.coordinator.async_stop_video()
+        if self._viewer_started_video and self._matching_session() is not None:
+            await self.coordinator.async_stop_video()
 
     async def _async_video_state_changed(self) -> None:
         """Push a fresh state to HA when video session starts or stops.
@@ -349,12 +408,16 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         # finds a stream that already carries video.  The browser keeps
         # trickling candidates meanwhile; buffer them until go2rtc is up.
         self._pending_candidates[session_id] = []
+        intent = self._viewer_intents[session_id] = object()
+        self.coordinator._viewer_intents.add(intent)
         self._cancel_hangup()
         try:
-            if await self.coordinator.async_ensure_video():
+            if await self._ensure_target_video():
                 self._viewer_started_video = True
+                self._owned_session = self.coordinator.video_session
         except Exception as err:
             self._pending_candidates.pop(session_id, None)
+            self._release_viewer_intent(session_id)
             _LOGGER.warning("Could not start intercom video for WebRTC viewer: %s", err)
             send_message(WebRTCError(code="video_start_failed", message=str(err)))
             return
@@ -371,6 +434,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
             )
         except Exception as err:
             self._pending_candidates.pop(session_id, None)
+            self._release_viewer_intent(session_id)
             send_message(WebRTCError(code="go2rtc_error", message=str(err)))
             return
 
@@ -424,8 +488,14 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         except Exception:
             _LOGGER.debug("Failed to forward candidate for session %s", session_id, exc_info=True)
 
+    def _release_viewer_intent(self, session_id: str) -> None:
+        intent = self._viewer_intents.pop(session_id, None)
+        if intent is not None:
+            self.coordinator._viewer_intents.discard(intent)
+
     def close_webrtc_session(self, session_id: str) -> None:
         """Close a go2rtc signaling session (called on WS unsubscribe)."""
+        self._release_viewer_intent(session_id)
         was_starting = self._pending_candidates.pop(session_id, None) is not None
         entry = self._webrtc_sessions.pop(session_id, None)
         if entry is not None:
@@ -473,6 +543,8 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self._viewer_started_video = False
         if self.coordinator.video_session is None or self.coordinator.inbound_ring_pending:
             return
+        if self._owned_session is not None and self.coordinator.video_session is not self._owned_session:
+            return
         _LOGGER.debug("Last WebRTC viewer left — ending intercom call")
         self.coordinator.request_video_stop()
         await self.coordinator.async_stop_video()
@@ -497,7 +569,8 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + STREAM_CONNECT_GRACE
         idle_since: float | None = None
-        while self.coordinator.video_session is not None:
+        owned = self.coordinator.video_session
+        while owned is not None and self.coordinator.video_session is owned:
             server = self.coordinator.rtsp_server
             now = loop.time()
             if server is not None and server.client_count > 0:
@@ -518,6 +591,8 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
 
     def _on_push(self, event: PushEvent) -> None:
         """Handle push events — no auto-start; user controls video via button or automation."""
-        if event.event_type == "ring":
+        if event.event_type == "ring" and (
+            self._entrance_address is None or event.apt_address == self._entrance_address
+        ):
             self._ring_still_until = time.monotonic() + 120.0
             self._last_image_at = 0.0

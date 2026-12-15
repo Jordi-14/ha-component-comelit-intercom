@@ -47,6 +47,11 @@ def _make_entry(*, connected: bool = True, has_config: bool = True, session_acti
     coordinator._last_push_probe_at = None
     coordinator._media_recovery_attempts = []
     coordinator._connection_lost = False
+    coordinator.clip_recorder = SimpleNamespace(active=False, last_result="idle")
+    coordinator.visitor_access = SimpleNamespace(mode="off", expires_at=0, last_result="disarmed")
+    coordinator._selector_phase = "idle"
+    coordinator._selector_probe_results = []
+    coordinator._consumer_failures = []
     coordinator.incoming_recovery = SimpleNamespace(pending=False, last_action="idle")
     coordinator._vip_listener = MagicMock() if connected else None
     if coordinator._vip_listener:
@@ -67,7 +72,10 @@ def _make_entry(*, connected: bool = True, has_config: bool = True, session_acti
         coordinator.device_config.apt_address = "SB000006"
         coordinator.device_config.apt_subaddress = 1
         coordinator.device_config.caller_address = "SB100001"
-        coordinator.device_config.doors = [MagicMock(), MagicMock()]
+        coordinator.device_config.doors = [
+            SimpleNamespace(id=1, name="Door", is_actuator=False),
+            SimpleNamespace(id=2, name="Gate", is_actuator=False),
+        ]
         coordinator.device_config.cameras = [MagicMock()]
     else:
         coordinator.device_config = None

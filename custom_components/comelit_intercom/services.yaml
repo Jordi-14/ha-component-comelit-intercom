@@ -92,3 +92,56 @@ probe_selector:
       selector:
         config_entry:
           integration: comelit_intercom
+
+record_clip:
+  name: Record a finite clip
+  description: Store a 1–120 second MP4 in Home Assistant media. Reuses the active call and releases only a call started for this clip. Does not answer a ring.
+  fields:
+    duration:
+      default: 15
+      selector:
+        number:
+          min: 1
+          max: 120
+          mode: box
+    audio:
+      default: false
+      description: Include entrance audio as AAC when it is available.
+      selector:
+        boolean:
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: comelit_intercom
+
+set_visitor_access:
+  name: Set expiring visitor access
+  description: Arm next-visitor or doctor automatic opening for one configured door. Requires optional automatic opening and transaction mode. Off disarms immediately. Never retries an uncertain command.
+  fields:
+    mode:
+      required: true
+      selector:
+        select:
+          options: ["off", "next_visitor", "doctor"]
+    door_id:
+      description: Configured entrance door ID. Required for arming. Actuators are excluded.
+      selector:
+        number:
+          mode: box
+    entrance_address:
+      description: Native ring source to match. Defaults to the primary entrance.
+      selector:
+        text:
+    minutes:
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 120
+          mode: box
+    config_entry_id:
+      required: false
+      selector:
+        config_entry:
+          integration: comelit_intercom

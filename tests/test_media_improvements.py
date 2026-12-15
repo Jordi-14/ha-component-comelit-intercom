@@ -143,6 +143,9 @@ async def test_first_audio_packet_has_marker():
 async def test_recovery_budget_stops_repeated_calls():
     coordinator = object.__new__(ComelitLocalCoordinator)
     coordinator._rtsp_server = SimpleNamespace(client_count=1)
+    coordinator._video_session = None
+    coordinator._pending_inbound_ring = None
+    coordinator._config = None
     coordinator._media_recovery_attempts = [100, 110, 120]
     coordinator.async_start_video = AsyncMock()
     coordinator.async_stop_video = AsyncMock()

@@ -414,6 +414,20 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
                         "protocol_profile", default=self._config_entry.options.get("protocol_profile", "6741w")
                     ): vol.In(["6741w", "6701w"]),
                     vol.Required("audio_reoffer", default=self._config_entry.options.get("audio_reoffer", True)): bool,
+                    vol.Required(
+                        "native_entrances", default=self._config_entry.options.get("native_entrances", False)
+                    ): bool,
+                    vol.Required(
+                        "record_on_ring", default=self._config_entry.options.get("record_on_ring", False)
+                    ): bool,
+                    vol.Required("record_audio", default=self._config_entry.options.get("record_audio", False)): bool,
+                    vol.Required(
+                        "ring_clip_duration", default=self._config_entry.options.get("ring_clip_duration", 15)
+                    ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+                    vol.Required("enable_assist", default=self._config_entry.options.get("enable_assist", False)): bool,
+                    vol.Required(
+                        "allow_auto_open", default=self._config_entry.options.get("allow_auto_open", False)
+                    ): bool,
                     vol.Required("ring_video", default=self._config_entry.options.get("ring_video", False)): bool,
                     vol.Required(
                         "shared_panel_mode", default=self._config_entry.options.get("shared_panel_mode", False)

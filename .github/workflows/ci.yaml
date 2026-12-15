@@ -16,7 +16,7 @@ jobs:
       - run: ruff format --check custom_components/comelit_intercom tests
       - run: mypy custom_components/comelit_intercom
       - run: pytest -q
-      - run: node --test tests/test_doorbell_card.cjs
+      - run: node --test tests/test_doorbell_card.cjs tests/test_preview_card.cjs
       - run: node --check custom_components/comelit_intercom/www/comelit-intercom-card.js
       - run: python scripts/package_hacs_release.py --output dist/comelit_intercom.zip
   hassfest:

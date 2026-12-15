@@ -44,7 +44,7 @@ class IncomingRecovery:
     def _changed(self, event: Any) -> None:
         new = event.data.get("new_state")
         old = event.data.get("old_state")
-        if new is None or new.state != "on" or (old is not None and old.state == "on"):
+        if new is None or new.state != "on" or old is None or old.state != "off":
             return
         self.hint_at = now = time.monotonic()
         self.last_action = "waiting_for_native_call"

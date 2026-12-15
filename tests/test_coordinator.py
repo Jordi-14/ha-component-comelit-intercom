@@ -1501,7 +1501,9 @@ class TestEnsureVideo:
     async def test_starts_video_when_idle(self):
         coord = self._coord()
         assert await coord.async_ensure_video() is True
-        coord.async_start_video.assert_awaited_once_with(by_user=True)
+        coord.async_start_video.assert_awaited_once_with(
+            by_user=True, entrance_address=None, enable_audio=True, reset_recovery_budget=False
+        )
 
     @pytest.mark.asyncio
     async def test_noop_when_session_active(self):
@@ -1517,6 +1519,7 @@ class TestEnsureVideo:
         waiter = asyncio.ensure_future(coord.async_ensure_video())
         await asyncio.sleep(0)
         assert not waiter.done()
+        coord._video_session = MagicMock()
         coord._video_ready_event.set()
         assert await waiter is False
         coord.async_start_video.assert_not_awaited()
@@ -2371,3 +2374,47 @@ async def test_native_pending_ring_replaces_manual_view_before_answer():
     assert await coord.async_answer_inbound()
     original.answer_inbound.assert_not_awaited()
     replacement.answer_inbound.assert_awaited_once()
+
+
+async def test_consumer_retries_preserve_failed_start_budget():
+    coord = _make_coordinator()
+    coord.async_start_video = AsyncMock(side_effect=RuntimeError("panel asleep"))
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="panel asleep"):
+            await coord.async_ensure_video()
+    from custom_components.comelit_intercom.exceptions import VideoCallError
+
+    with pytest.raises(VideoCallError):
+        await coord.async_ensure_video()
+    assert coord.async_start_video.await_count == 3
+
+
+async def test_ready_event_without_session_fails_instead_of_recursing():
+    coord = _make_coordinator()
+    from custom_components.comelit_intercom.exceptions import VideoCallError
+
+    async with coord._video_start_lock:
+        coord._video_ready_event.set()
+        with pytest.raises(VideoCallError):
+            await coord.async_ensure_video()
+
+
+async def test_recovery_retains_secondary_entrance_and_video_only_intent():
+    coord = _make_coordinator()
+    coord._config.caller_address = "SB100001"
+    coord._video_session = MagicMock(entrance_address="SB100002", _audio_requested=False, _inbound=False)
+    coord._rtsp_server = MagicMock(client_count=1)
+    coord.async_start_video = AsyncMock()
+    await coord._auto_restart_video()
+    coord.async_start_video.assert_awaited_once_with(entrance_address="SB100002", enable_audio=False)
+
+
+async def test_stalled_native_call_never_recovers_as_an_outbound_call():
+    coord = _make_coordinator()
+    coord._video_session = MagicMock(_inbound=True)
+    coord._rtsp_server = MagicMock(client_count=1)
+    coord.async_start_video = AsyncMock()
+    coord.async_stop_video = AsyncMock()
+    await coord._auto_restart_video()
+    coord.async_start_video.assert_not_awaited()
+    coord.async_stop_video.assert_awaited_once()

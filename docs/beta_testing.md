@@ -1,4 +1,4 @@
-# Test Comelit Intercom 2.0.0b6
+# Test Comelit Intercom 2.0.0b7
 
 Requires **Home Assistant 2026.12.2+**. Test one group at a time and record the
 physical result separately from protocol acceptance. Automated tests use fake
@@ -140,3 +140,65 @@ Native ringing or Stop clears the hint.
 
 A native pending ring takes priority when Answer is pressed during a manual
 view. A late RELEASE from an older session cannot hang up a replacement.
+
+## Optional features in b7
+
+All new automatic behaviors default off. Existing preview preferences and primary
+camera IDs are retained. The Configure form exposes these options:
+
+| Option/control | Behavior and test |
+|---|---|
+| Separate native entrance cameras | Creates additional cameras only for distinct ViP addresses discovered in the entrance address book. The original camera keeps its ID. One physical call can serve one target; another target reports busy until Stop. This does not replace the camera selector on a shared entrance address. Test additional targets on-site. |
+| External incoming-call sensor | Select an independent physical binary sensor. Only an actual OFF → ON transition is a recovery hint; initial/unknown/unavailable → ON does nothing. It refreshes idle registration once and waits for real native signaling. It cannot create a fake ring or call. |
+| Record on ring | Starts passive native video and records a finite clip, without Answer. Shared panel mode still suppresses automatic calls. Default 15 seconds, range 1–120. Test with a real ring on-site. |
+| Record audio | Adds AAC only when entrance audio is available. Passive ringing may have no source audio. Off by default. |
+| Enable Assist | Adds Entrance Assist. It can announce or start a bounded conversation only inside an already answered native ring. It never dials, answers or opens a door itself. Use the existing HA Assist pipeline and voice; a cloud pipeline will process visitor audio through that provider when explicitly started. Browser microphone input interrupts announcement playback. Validate speech on-site. |
+| Allow automatic opening | Merely permits the separate, explicitly armed service below. It does not arm anything. Modes start disarmed after every reload and expire. Shared selector routes and actuators are excluded. Never enable this during unattended remote testing. |
+| Frame acknowledgments (experimental) | Opt-in comparison of frame-derived ACKs for empty DATA keepalives. Stop, change the switch, start a new view and inspect source-audio freshness past 90/180 seconds. This is separate from Audio recovery and is not yet a proven fix. |
+
+Snapshots now request video only. A viewer can upgrade that same call to audio
+without opening another call. The normal 6741W path still sends no selector ZERO.
+A preview-card HA state update no longer invalidates a still already in flight;
+hiding/removing the card or hiding its tab still aborts it and rejects late results.
+
+Record an explicit, finite video-only clip from Developer Tools → Actions:
+
+```yaml
+action: comelit_intercom.record_clip
+data:
+  duration: 5
+  audio: false
+```
+
+The response contains a `media_content_id`. Open **Media → Local media →
+comelit_intercom** to play the MP4. Files live under the first configured HA
+media directory, not public `www`. Audio is AAC when requested; video is copied
+without transcoding. One recording per integration is allowed. A failed or
+cancelled recording deletes its partial file; a recording releases only a call
+it started when no other viewer is using it. Owned clips are retained for seven
+days, at most 50 files; other files in the folder are left alone. There is no
+pre-roll. FFmpeg and a configured HA media directory are required.
+
+Only after physical door acceptance, Configure automatic opening and choose
+transaction control mode. To open one configured door for the next native ring:
+
+```yaml
+action: comelit_intercom.set_visitor_access
+data:
+  mode: next_visitor
+  door_id: 0 # replace with the tested ID from integration diagnostics
+  minutes: 5
+```
+
+`doctor` handles each distinct matching native ring until expiry (maximum 120 minutes). The source defaults to the primary entrance; specify `entrance_address` to match another discovered native entrance.
+`next_visitor` is consumed before dispatch, including uncertain or failed results.
+Neither mode retries an uncertain write. External ring hints and PUSH events do
+not trigger it. `mode: off`, Stop video or an integration reload disarms it.
+The control result remains the source of accepted/refused/uncertain status;
+no mode claims the mechanical position of the lock.
+
+Selector probing now reports its phase/results in diagnostics and cancels before
+a new call if Stop or a real ring arrives during settling. It still moves the
+selector and requires on-site testing. Automatic recovery and failed consumer
+starts share bounded retries; a deliberately pressed Start resets the budget.
+Idle TCP probes are skipped while real received traffic keeps the connection alive.

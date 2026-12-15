@@ -11,7 +11,7 @@ from typing import Any
 import homeassistant.helpers.config_validation as cv
 import probatio as vol
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN, Platform
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
@@ -30,6 +30,7 @@ from .exceptions import (
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS = [
+    Platform.ASSIST_SATELLITE,
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CAMERA,
@@ -120,6 +121,39 @@ async def _async_handle_probe_selector(hass: HomeAssistant, call: ServiceCall) -
     _LOGGER.info("Selector probe finished: %s", results)
 
 
+CLIP_SCHEMA = vol.Schema(
+    {
+        vol.Optional("duration", default=15): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+        vol.Optional("audio", default=False): cv.boolean,
+        vol.Optional("config_entry_id"): cv.string,
+    }
+)
+
+
+async def _async_handle_record_clip(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    entry = _service_target_entries(hass, call.data.get("config_entry_id"))[0]
+    clip = await entry.runtime_data.clip_recorder.record(call.data["duration"], call.data["audio"])
+    return {"media_content_id": clip}
+
+
+VISITOR_ACCESS_SCHEMA = vol.Schema(
+    {
+        vol.Required("mode"): vol.In(["off", "next_visitor", "doctor"]),
+        vol.Optional("door_id"): vol.Coerce(int),
+        vol.Optional("entrance_address"): cv.string,
+        vol.Optional("minutes", default=5): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+        vol.Optional("config_entry_id"): cv.string,
+    }
+)
+
+
+async def _async_handle_visitor_access(hass: HomeAssistant, call: ServiceCall) -> None:
+    entry = _service_target_entries(hass, call.data.get("config_entry_id"))[0]
+    entry.runtime_data.visitor_access.arm(
+        call.data["mode"], call.data.get("door_id"), call.data["minutes"], call.data.get("entrance_address")
+    )
+
+
 _CARD_URL = "/comelit_intercom/comelit-intercom-card.js"
 _CARD_PATH = str(Path(__file__).parent / "www" / "comelit-intercom-card.js")
 
@@ -199,6 +233,16 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
         "probe_selector",
         partial(_async_handle_probe_selector, hass),
         schema=PROBE_SELECTOR_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "record_clip",
+        partial(_async_handle_record_clip, hass),
+        schema=CLIP_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN, "set_visitor_access", partial(_async_handle_visitor_access, hass), schema=VISITOR_ACCESS_SCHEMA
     )
     return True
 

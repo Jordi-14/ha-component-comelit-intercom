@@ -49,3 +49,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+The b7 optional features were independently implemented and cross-checked against:
+
+- [MaxRink/comelit-vip](https://github.com/MaxRink/comelit-vip/tree/14e39f6c59a8d622d6212bcb0a7fe7d1e928d23f), MIT (Jorge Lima notice above): Home Assistant Assist satellite interface and G.711-to-pipeline audio pattern.
+- mmattia09/homeassistant-comelit (MIT, revision above): per-entrance camera ownership and finite ring clips.
+- zmanuel1234/homebridge-comelit-doorbell (Apache-2.0, revision above): expiring next-visitor/doctor modes and empty-DATA acknowledgment semantics.
+
+The Assist adapter does not port speaker identification or cloud People APIs.
+The clip implementation uses Home Assistant's FFmpeg and media storage.
+
+MIT notice for the referenced comelit_local contributions:
+
+MIT License
+
+Copyright (c) 2026 comelit_local contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -9,3 +9,11 @@ av>=16,<20
 numpy>=2.3
 ruff>=0.17,<0.18
 mypy>=2.4,<3
+ha-ffmpeg==3.2.2
+mutagen==1.48.1
+hassil==3.13.1
+pymicro-vad==1.0.1
+pyspeex-noise==1.0.2
+gazetteer-matcher==1.1.0
+home-assistant-intents==2026.12.1
+aiohasupervisor==0.11.0

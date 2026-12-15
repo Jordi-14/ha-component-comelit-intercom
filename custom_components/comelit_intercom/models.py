@@ -32,6 +32,14 @@ class Camera:
 
 
 @dataclass
+class NativeEntrance:
+    """Independent ViP entrance target (not a shared physical selector slot)."""
+
+    address: str
+    name: str
+
+
+@dataclass
 class DeviceConfig:
     """Parsed device configuration."""
 
@@ -41,6 +49,7 @@ class DeviceConfig:
     doors: list[Door] = field(default_factory=list)
     cameras: list[Camera] = field(default_factory=list)
     raw: dict[str, Any] | None = None
+    entrances: list[NativeEntrance] = field(default_factory=list)
 
 
 @dataclass

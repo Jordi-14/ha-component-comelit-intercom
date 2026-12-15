@@ -8,6 +8,7 @@ The selector-moving half (toggle / open_entrance) is added separately.
 from __future__ import annotations
 
 import time
+import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from custom_components.comelit_intercom.coordinator import (
@@ -56,6 +57,8 @@ def _make_route_coordinator() -> ComelitLocalCoordinator:
     coordinator._route_id_skip = 0
     coordinator._route_confidence = "unknown"
     coordinator._media_reestablished = False
+    coordinator._pending_inbound_ring = None
+    coordinator._video_stop_generation = 0
     coordinator._video_reopen_after = 0.0
 
     coordinator._notify_video_state_change = AsyncMock()
@@ -628,3 +631,19 @@ class TestProbeSelector:
             assert call.kwargs["relay_settle"] == 0.0
         assert coord._video_reopen_after == 0.0
         coord.async_open_door.assert_not_awaited()
+
+
+async def test_stop_during_selector_settle_cancels_without_another_call():
+    coord = _make_route_coordinator()
+    coord.async_start_video = AsyncMock()
+    coord.async_stop_video = AsyncMock()
+    coord._wait_for_route_identification = AsyncMock(return_value="measured")
+
+    async def user_stops(_):
+        coord._video_stop_generation += 1
+
+    with patch("custom_components.comelit_intercom.coordinator.asyncio.sleep", new=AsyncMock(side_effect=user_stops)):
+        with pytest.raises(RuntimeError, match="cancelled"):
+            await coord.async_probe_selector(1)
+    assert coord.async_start_video.await_count == 1  # baseline only
+    assert coord._selector_phase == "cancelled_or_failed"

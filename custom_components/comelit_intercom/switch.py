@@ -29,6 +29,7 @@ async def async_setup_entry(
             ComelitSharedPanelModeSwitch(coordinator),
             ComelitRingVideoSwitch(coordinator),
             ComelitAudioRecoverySwitch(coordinator),
+            ComelitFrameAcksSwitch(coordinator),
         ]
     )
 
@@ -117,4 +118,13 @@ class ComelitAudioRecoverySwitch(ComelitPanelOptionSwitch):
     option = "audio_reoffer"
     _attr_translation_key = "audio_recovery"
     _attr_icon = "mdi:volume-sync"
+    _attr_entity_category = EntityCategory.CONFIG
+
+
+class ComelitFrameAcksSwitch(ComelitPanelOptionSwitch):
+    """Opt-in A/B for frame-derived empty-DATA acknowledgments."""
+
+    option = "frame_acks"
+    _attr_translation_key = "frame_acks"
+    _attr_icon = "mdi:swap-horizontal"
     _attr_entity_category = EntityCategory.CONFIG

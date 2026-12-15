@@ -1,7 +1,7 @@
 # Comelit Intercom — 2.0 beta
 
 Native local ICONA Bridge integration for **Home Assistant 2026.12.2+**.
-Branch: `beta/full-intercom-v2`, version **2.0.0b6**.
+Branch: `beta/full-intercom-v2`, version **2.0.0b7**.
 Read the [test and rollback guide](docs/beta_testing.md) before installation.
 Physical compatibility remains to be validated on the user's panel.
 
@@ -53,3 +53,5 @@ and [third-party notices](THIRD_PARTY_NOTICES.md).
 
 Independent of Comelit Group. ICONA intercoms differ from the official
 Home Assistant SimpleHome/Vedo integration.
+
+Optional native-entrance cameras, finite HA-media clips, answered-call Assist and expiring visitor-access modes are documented in [the beta test guide](docs/beta_testing.md#optional-features-in-b7). New automatic features remain off by default. The observed 90-second source-audio cutoff remains under investigation.

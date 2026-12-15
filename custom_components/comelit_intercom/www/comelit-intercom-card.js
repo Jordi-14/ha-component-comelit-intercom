@@ -352,7 +352,7 @@ class ComelitIntercomCard extends HTMLElement {
   }
 
   _removeLiveCard() {
-    this._policyGeneration += 1;
+    if (this._liveCard || this._liveCardPromise) this._policyGeneration += 1;
     this._liveCard?.remove();
     this._liveCard = null;
     const slot = this.shadowRoot.getElementById("live-slot");
@@ -360,6 +360,7 @@ class ComelitIntercomCard extends HTMLElement {
   }
 
   _pause() {
+    this._policyGeneration += 1;
     this._clearTimer();
     this._abortCapture();
     this._removeLiveCard();

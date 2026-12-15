@@ -100,3 +100,13 @@ def test_sensor_requires_new_on_edge_and_never_fires_comelit_events():
     assert o.config_entry.async_create_background_task.call_count == 1
     r.clear()
     assert r.hint_at is None
+
+
+@pytest.mark.parametrize("old", [None, "unknown", "unavailable"])
+def test_initial_or_restored_on_state_is_not_a_physical_ring(old):
+    o = owner()
+    r = IncomingRecovery(o)
+    state = None if old is None else SimpleNamespace(state=old)
+    r._changed(SimpleNamespace(data={"old_state": state, "new_state": SimpleNamespace(state="on")}))
+    assert r.hint_at is None
+    o.config_entry.async_create_background_task.assert_not_called()

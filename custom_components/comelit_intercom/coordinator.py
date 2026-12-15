@@ -24,6 +24,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .auth import authenticate
+from .call_audio import CallAudio
 from .channels import ChannelType
 from .client import IconaBridgeClient
 from .config_reader import get_device_config
@@ -50,6 +51,7 @@ from .exceptions import AuthenticationError, DoorOpenError, VideoCallError
 from .incoming_recovery import IncomingRecovery
 from .models import DeviceConfig, Door, PushEvent
 from .push import register_push, send_push_keepalive
+from .recording import ClipRecorder
 from .route_identifier import (
     LEARN_DISTANCE,
     fingerprint,
@@ -61,6 +63,7 @@ from .rtsp_server import LocalRtspServer
 from .snapshot import capture_best_frame
 from .video_call import VideoCallSession
 from .vip_listener import VipEventListener
+from .visitor_access import VisitorAccess
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -230,9 +233,16 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # (ack_ts = init_ts + 0x01010000, PCAP-verified).
         self._ctpp_init_ts: int = 0
         self.incoming_recovery = IncomingRecovery(self)
+        self.clip_recorder = ClipRecorder(self)
+        self.visitor_access = VisitorAccess(self)
+        self.call_audio = CallAudio(self)
         self.audio_reoffer = bool(self.config_entry.options.get("audio_reoffer", True))
+        self.frame_acks = bool(self.config_entry.options.get("frame_acks", False))
         self._last_push_probe_at: float | None = None
         self._media_recovery_attempts: list[float] = []
+        self._consumer_failures: list[float] = []
+        self._viewer_intents: set[object] = set()
+        self._stream_intents: dict[object, float] = {}
         self._keepalive_task: asyncio.Task[None] | None = None
         self._lease_task: asyncio.Task[None] | None = None
         # Serialises answers: a second press while one is in flight waits for it.
@@ -832,42 +842,62 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         if not self._config or not self._client:
             raise RuntimeError("Not connected")
 
-        results: list[dict[str, Any]] = []
+        if getattr(self, "_selector_phase", "idle") in ("baseline", "settling", "sampling"):
+            raise RuntimeError("A selector probe is already in progress")
+        generation = getattr(self, "_video_stop_generation", 0)
 
-        # Baseline: identify where the relay is now (start a view if idle).
-        if self._video_session is None or not self._video_session.active:
-            await self.async_start_video(auto_timeout=True, by_user=True)
-        confidence = await self._wait_for_route_identification()
-        results.append({"step": 0, "slot": self._active_camera_slot, "confidence": confidence})
-        _LOGGER.info(
-            "Selector probe baseline: slot=%s (%s)",
-            self._active_camera_slot,
-            confidence,
-        )
+        def check_cancelled() -> None:
+            if generation != getattr(self, "_video_stop_generation", 0) or self.inbound_ring_pending:
+                raise RuntimeError("Selector probe cancelled by Stop or an incoming call")
 
-        for step in range(1, cycles + 1):
-            await self.async_stop_video()
-            self._video_reopen_after = 0.0
-            # async_stop_video already stamped the cooldown clock; wait the
-            # proven settle explicitly so the next call sees a released panel.
-            await asyncio.sleep(RELAY_SETTLE_COOLDOWN)
-            await self.async_start_video(
-                auto_timeout=True,
-                by_user=True,
-                force_restart=True,
-                relay_settle=0.0,
-            )
+        check_cancelled()
+        try:
+            results: list[dict[str, Any]] = []
+
+            self._selector_phase = "baseline"
+            # Baseline: identify where the relay is now (start a view if idle).
+            if self._video_session is None or not self._video_session.active:
+                await self.async_start_video(auto_timeout=True, by_user=True)
             confidence = await self._wait_for_route_identification()
-            results.append({"step": step, "slot": self._active_camera_slot, "confidence": confidence})
+            results.append({"step": 0, "slot": self._active_camera_slot, "confidence": confidence})
             _LOGGER.info(
-                "Selector probe call %d: one call from rest landed on %s (%s)",
-                step,
+                "Selector probe baseline: slot=%s (%s)",
                 self._active_camera_slot,
                 confidence,
             )
 
-        _LOGGER.info("Selector probe results: %s", results)
-        return results
+            for step in range(1, cycles + 1):
+                self._selector_phase = "settling"
+                check_cancelled()
+                await self.async_stop_video()
+                self._video_reopen_after = 0.0
+                # async_stop_video already stamped the cooldown clock; wait the
+                # proven settle explicitly so the next call sees a released panel.
+                await asyncio.sleep(RELAY_SETTLE_COOLDOWN)
+                check_cancelled()
+                self._selector_phase = "sampling"
+                await self.async_start_video(
+                    auto_timeout=True,
+                    by_user=True,
+                    force_restart=True,
+                    relay_settle=0.0,
+                )
+                confidence = await self._wait_for_route_identification()
+                results.append({"step": step, "slot": self._active_camera_slot, "confidence": confidence})
+                _LOGGER.info(
+                    "Selector probe call %d: one call from rest landed on %s (%s)",
+                    step,
+                    self._active_camera_slot,
+                    confidence,
+                )
+
+            self._selector_phase = "complete"
+            self._selector_probe_results = results
+            _LOGGER.info("Selector probe results: %s", results)
+            return results
+        except BaseException:
+            self._selector_phase = "cancelled_or_failed"
+            raise
 
     async def _open_ctpp_channels(self, client: IconaBridgeClient, config: DeviceConfig) -> int:
         """Open CTPP + CSPB channels and run the full init handshake.
@@ -1059,6 +1089,10 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
     async def async_shutdown(self) -> None:
         """Disconnect from the device."""
         self._shutting_down = True
+        if access := getattr(self, "visitor_access", None):
+            access.cancel()
+        if recorder := getattr(self, "clip_recorder", None):
+            await recorder.stop()
         self.request_video_stop()
         self._cancel_keepalive()
         await self.async_stop_video()
@@ -1511,6 +1545,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         force_restart: bool = False,
         relay_settle: float | None = None,
         identify_route: bool = True,
+        entrance_address: str | None = None,
+        enable_audio: bool = True,
+        reset_recovery_budget: bool = True,
     ) -> VideoCallSession:
         """Start a video call session.
 
@@ -1576,12 +1613,19 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 and existing.active is True
                 and not self._video_stopped_by_user
             ):
+                requested = entrance_address or (self._config.caller_address if self._config else "")
+                active_target = getattr(existing, "entrance_address", None)
+                if isinstance(active_target, str) and active_target and requested and active_target != requested:
+                    raise VideoCallError(translation_domain=DOMAIN, translation_key="entrance_busy")
+                if enable_audio and getattr(existing, "_audio_requested", True) is False:
+                    await existing.async_enable_manual_audio()
                 _LOGGER.debug("Reusing active HA video session for another viewer")
                 return existing
 
             self._video_stopped_by_user = False
-            if by_user:
+            if by_user and reset_recovery_budget:
                 self._media_recovery_attempts = []
+                self._consumer_failures = []
             await self._async_stop_video_locked()
 
             # Enforce the hardware settling cooldown so the physical relay is
@@ -1616,7 +1660,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             # camera (cam1). Arm the route expectation BEFORE session.start()
             # because the readiness gate awaits the first video NAL, so the
             # SSRC hook fires inside it.
-            if identify_route:
+            if identify_route and entrance_address is None:
                 self._arm_outbound_camera_expectation()
             else:
                 # Direct path: no fingerprint round. Keep the armed
@@ -1635,8 +1679,11 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 auto_timeout=auto_timeout,
                 video_quality=self.config_entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
                 protocol_profile=self.config_entry.options.get("protocol_profile", "6741w"),
-                selector_handshake=force_restart or not identify_route,
+                selector_handshake=force_restart or (not identify_route and entrance_address is None),
+                entrance_address=entrance_address,
+                enable_audio=enable_audio,
                 audio_reoffer=getattr(self, "audio_reoffer", True),
+                frame_acks=getattr(self, "frame_acks", False),
                 registration_ack_ts=(self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF if self._ctpp_init_ts else 0,
                 on_ctpp_init=self._remember_ctpp_init,
                 rtsp_server=self._rtsp_server,
@@ -1688,25 +1735,49 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 await self._ensure_vip_listener()
                 raise
 
-    async def async_ensure_video(self) -> bool:
-        """Make sure a video session is running for a viewer that just connected.
-
-        The intercom only streams during a call, so opening the camera with
-        no session would show nothing.  Starts one when idle, or waits for a
-        start already in flight (a second viewer, a ring, the Start button).
-        Once started, the normal session lifecycle applies: watched calls survive
-        the watchdog; unattended calls expire after VIDEO_SESSION_TIMEOUT.
-
-        Returns True only when this call started the session, so the caller
-        knows the call is its own to hang up.
-        """
-        if self._video_session is not None:
+    async def async_ensure_video(self, entrance_address: str | None = None, enable_audio: bool = True) -> bool:
+        """Reuse a matching call; a real pending ring takes priority over self-view."""
+        pending = self._pending_inbound_ring
+        ring_ts = getattr(self, "_pending_ring_ts", None)
+        if (
+            pending is not None
+            and ring_ts is not None
+            and (self._video_session is None or not self._video_session._inbound)
+        ):
+            if entrance_address is not None and entrance_address != pending:
+                raise VideoCallError(translation_domain=DOMAIN, translation_key="entrance_busy")
+            await self.async_start_inbound_video(pending, ring_ts)
+            if self._video_session is None:
+                raise VideoCallError(translation_domain=DOMAIN, translation_key="incoming_session_unavailable")
+            return False
+        existing = self._video_session
+        if existing is not None:
+            requested = entrance_address or (self._config.caller_address if self._config else "")
+            active_target = getattr(existing, "entrance_address", None)
+            if isinstance(active_target, str) and active_target and requested and active_target != requested:
+                raise VideoCallError(translation_domain=DOMAIN, translation_key="entrance_busy")
+            if enable_audio and getattr(existing, "_audio_requested", True) is False:
+                await existing.async_enable_manual_audio()
             return False
         if self._video_start_lock.locked():
             async with asyncio.timeout(VIDEO_START_WAIT):
                 await self._video_ready_event.wait()
-            return False
-        await self.async_start_video(by_user=True)
+            if self._video_session is None:
+                raise VideoCallError(translation_domain=DOMAIN, translation_key="video_no_media")
+            return await self.async_ensure_video(entrance_address, enable_audio)
+        now = time.monotonic()
+        failures = [at for at in getattr(self, "_consumer_failures", []) if now - at < 300]
+        recoveries = [at for at in getattr(self, "_media_recovery_attempts", []) if now - at < 300]
+        if len(failures) >= 3 or len(recoveries) >= 3:
+            raise VideoCallError(translation_domain=DOMAIN, translation_key="media_budget_exhausted")
+        try:
+            await self.async_start_video(
+                by_user=True, entrance_address=entrance_address, enable_audio=enable_audio, reset_recovery_budget=False
+            )
+        except Exception:
+            self._consumer_failures = [*failures, now]
+            raise
+        self._consumer_failures = []
         return True
 
     @property
@@ -1749,6 +1820,10 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         RuntimeError from that path is caught here to avoid HA logging an
         unhandled task exception for a normal, expected situation.
         """
+        previous = self._video_session
+        if (previous is not None and getattr(previous, "_inbound", False) is True) or self.inbound_ring_pending:
+            await self.async_stop_video()
+            return
         watchers = self._rtsp_server.client_count if self._rtsp_server else 0
         if watchers == 0:
             _LOGGER.info("Video session ended with no viewers — not restarting")
@@ -1763,7 +1838,14 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             return
         self._media_recovery_attempts.append(now)
         try:
-            await self.async_start_video()
+            target = getattr(previous, "entrance_address", None)
+            primary = self._config.caller_address if self._config else None
+            kwargs: dict[str, Any] = {}
+            if isinstance(target, str) and target and target != primary:
+                kwargs["entrance_address"] = target
+            if getattr(previous, "_audio_requested", True) is False:
+                kwargs["enable_audio"] = False
+            await self.async_start_video(**kwargs)
         except RuntimeError as err:
             _LOGGER.debug("Auto-restart skipped: %s", err)
         except Exception:
@@ -1789,6 +1871,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self._recent_rings = {k: t for k, t in self._recent_rings.items() if now - t < RING_DEDUP_WINDOW}
         self._recent_rings[key] = now
         self._last_ring_mono = now
+        if access := getattr(self, "visitor_access", None):
+            access.native_ring(entrance_addr, ring_ts)
         if recovery := getattr(self, "incoming_recovery", None):
             recovery.clear()
         self._inbound_answered = False
@@ -1805,7 +1889,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 timestamp=time.time(),
             )
         )
-        if not self.ring_video or self.shared_panel_mode:
+        if (
+            not self.ring_video and not self.config_entry.options.get("record_on_ring", False)
+        ) or self.shared_panel_mode:
             return
         self.config_entry.async_create_background_task(
             self.hass,
@@ -1828,6 +1914,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             return
         self._recent_rings[key] = now
         self._last_ring_mono = now
+        if access := getattr(self, "visitor_access", None):
+            access.native_ring(entrance_addr, ring_ts)
         if recovery := getattr(self, "incoming_recovery", None):
             recovery.clear()
         self._inbound_answered = False
@@ -1904,6 +1992,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 auto_timeout=True,
                 video_quality=self.config_entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
                 protocol_profile=self.config_entry.options.get("protocol_profile", "6741w"),
+                frame_acks=getattr(self, "frame_acks", False),
                 registration_ack_ts=(self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF if self._ctpp_init_ts else 0,
                 on_ctpp_init=self._remember_ctpp_init,
                 rtsp_server=self._rtsp_server,
@@ -1950,6 +2039,16 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             if session.rtp_receiver is not None:
                 self.config_entry.async_create_background_task(
                     self.hass, self._capture_ring_snapshot(session, entrance_addr), "comelit-ring-snapshot"
+                )
+            if self.config_entry.options.get("record_on_ring", False):
+                self.config_entry.async_create_background_task(
+                    self.hass,
+                    self.clip_recorder.record(
+                        duration=int(self.config_entry.options.get("ring_clip_duration", 15)),
+                        audio=bool(self.config_entry.options.get("record_audio", False)),
+                        session=session,
+                    ),
+                    "comelit-ring-clip",
                 )
             _LOGGER.info("Inbound video ready (entrance=%s)", entrance_addr)
 
@@ -2110,6 +2209,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
     def request_video_stop(self) -> None:
         """Mark that the user explicitly requested video to stop."""
+        if access := getattr(self, "visitor_access", None):
+            access.cancel()
         self._video_stopped_by_user = True
         self._video_stop_generation = getattr(self, "_video_stop_generation", 0) + 1
         recovery = getattr(self, "incoming_recovery", None)
@@ -2204,6 +2305,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             if not self._config:
                 return
             try:
+                last_received = self._client.last_received_at
+                if isinstance(last_received, (int, float)) and time.monotonic() - last_received < 60:
+                    continue
                 self._last_push_probe_at = time.monotonic()
                 if self._video_session is not None:
                     self._video_session._note("push_probe")

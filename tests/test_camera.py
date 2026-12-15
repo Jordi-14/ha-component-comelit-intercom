@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -372,7 +373,7 @@ async def test_async_will_remove_from_hass_clears_callbacks(camera):
     assert camera._remove_push_cb is None
     assert camera._remove_stop_video_cb is None
     assert camera._remove_state_cb is None
-    camera.coordinator.async_stop_video.assert_awaited_once()
+    camera.coordinator.async_stop_video.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -965,11 +966,15 @@ class TestSnapshotViewerHandoff:
         session = MagicMock()
         session.rtp_receiver.get_jpeg_frame = AsyncMock(return_value=b"jpeg")
 
-        async def start(**kwargs):
+        async def ensure(**kwargs):
+            owned = camera.coordinator.video_session is None
             camera.coordinator.video_session = session
-            return session
+            return owned
 
-        camera.coordinator.async_start_video = AsyncMock(side_effect=start)
+        camera.coordinator.rtsp_server = None
+        camera.coordinator._viewer_intents = set()
+        camera.coordinator._stream_intents = {}
+        camera.coordinator.async_ensure_video = AsyncMock(side_effect=ensure)
         return session
 
     @pytest.mark.asyncio
@@ -1020,3 +1025,16 @@ class TestSnapshotViewerHandoff:
         await camera._refresh_snapshot()
         assert not camera._viewer_started_video
         camera.coordinator.async_stop_video.assert_not_awaited()
+
+
+async def test_snapshot_transfers_to_rtsp_consumer_without_hanging_it_up(camera):
+    _wire_hass(camera)
+    TestSnapshotViewerHandoff.prepare(camera)
+    camera.coordinator.rtsp_server = MagicMock(client_count=1)
+    await camera._refresh_snapshot()
+    camera.coordinator.async_stop_video.assert_not_awaited()
+    camera.coordinator.async_ensure_video.assert_awaited_once_with(enable_audio=False, entrance_address=None)
+    assert camera._stream_hangup_task is not None
+    camera._stream_hangup_task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await camera._stream_hangup_task

@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 from .protocol import HEADER_SIZE, ICONA_BRIDGE_PORT
 from .route_identifier import fingerprint
 from .rtp_packet import parse_rtp_packet
+from .rtsp_server import _ULAW_TO_ALAW
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ class RtpReceiver:
         self._backchannel_queue: asyncio.Queue[bytes] | None = None
 
         # Audio packet counter (for logging/stats)
+        self._audio_subscribers: set[Callable[[bytes], None]] = set()
         self._audio_packet_count = 0
         self.last_audio_packet_at: float | None = None
         self.audio_ssrc: int | None = None
@@ -211,7 +213,7 @@ class RtpReceiver:
         self._rtsp_rtp_queue = rtp_queue
         _LOGGER.debug("RTSP queues attached (rtp_passthrough=%s)", rtp_queue is not None)
 
-    def attach_backchannel_queue(self, queue: asyncio.Queue[bytes]) -> None:
+    def attach_backchannel_queue(self, queue: asyncio.Queue[bytes] | None) -> None:
         """Attach the RTSP server's backchannel queue for mic audio input.
 
         When set, _audio_send_loop sends frames from this queue to the device
@@ -577,13 +579,18 @@ class RtpReceiver:
             self._queue_nal(self._current_fua_ts, bytes(self._current_fua_nal))
             self._current_fua_nal = bytearray()
 
+    def subscribe_audio(self, callback: Callable[[bytes], None]) -> Callable[[], None]:
+        """Subscribe to normalized PCMA without consuming the RTSP audio queue."""
+        self._audio_subscribers.add(callback)
+        return lambda: self._audio_subscribers.discard(callback)
+
     def _process_audio_rtp(self, rtp: bytes, payload_type: int) -> None:
         """Extract raw G.711 audio payload and push to RTSP fanout queue."""
         packet = parse_rtp_packet(rtp)
         if packet is None:
             self.invalid_rtp_packets += 1
             return
-        audio_payload = packet.payload
+        audio_payload = packet.payload.translate(_ULAW_TO_ALAW) if payload_type == 0 else packet.payload
         if self.audio_ssrc != packet.ssrc:
             self.audio_ssrc = packet.ssrc
             self._last_audio_sequence = None
@@ -606,6 +613,8 @@ class RtpReceiver:
                 "PCMU" if payload_type == 0 else "PCMA",
                 len(audio_payload),
             )
+        for subscriber in tuple(self._audio_subscribers):
+            subscriber(audio_payload)
         if self._rtsp_audio_queue is not None:
             try:
                 self._rtsp_audio_queue.put_nowait(audio_payload)

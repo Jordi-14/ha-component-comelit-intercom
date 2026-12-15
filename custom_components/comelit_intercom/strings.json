@@ -81,11 +81,19 @@
       },
       "audio_recovery": {
         "name": "Audio recovery"
+      },
+      "frame_acks": {
+        "name": "Frame acknowledgments (experimental)"
       }
     },
     "number": {
       "still_preview_interval": {
         "name": "Still preview interval"
+      }
+    },
+    "assist_satellite": {
+      "entrance_assist": {
+        "name": "Entrance Assist"
       }
     }
   },
@@ -103,7 +111,13 @@
           "multi_entrance": "Enable camera/door selector controls",
           "protocol_profile": "Answer protocol profile",
           "audio_reoffer": "Audio recovery (new manual calls)",
-          "incoming_call_sensor": "External doorbell sensor (optional)"
+          "incoming_call_sensor": "External doorbell sensor (optional)",
+          "native_entrances": "Separate cameras for native ViP entrance addresses",
+          "record_on_ring": "Record a finite clip on a native ring (starts passive video)",
+          "record_audio": "Include audio in automatic ring clips",
+          "ring_clip_duration": "Ring clip duration (1–120 seconds)",
+          "enable_assist": "Enable Assist on already answered native calls",
+          "allow_auto_open": "Allow explicitly armed, expiring automatic opening"
         },
         "data_description": {
           "enable_notifications": "Receive doorbell ring and missed call events from the intercom",
@@ -211,6 +225,12 @@
     },
     "incoming_session_unavailable": {
       "message": "The doorbell rang, but Home Assistant has not received the call yet. Wait for it to arrive, or stop to cancel."
+    },
+    "entrance_busy": {
+      "message": "Another entrance owns the current intercom call. Stop it before selecting a different target."
+    },
+    "media_budget_exhausted": {
+      "message": "Automatic media recovery paused after repeated failures. Use Start video for a deliberate new attempt, or wait five minutes."
     }
   },
   "issues": {
