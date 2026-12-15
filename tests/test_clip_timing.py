@@ -96,7 +96,14 @@ async def test_late_keyframe_preserves_requested_clip_duration_and_zero_origin(t
         path = next(tmp_path.rglob("*.mp4"))
         with av.open(str(path)) as clip:
             assert clip.start_time is not None and abs(clip.start_time) < 200_000
-            assert clip.duration is not None and 1.8 <= clip.duration / av.time_base <= 2.3
+            video = clip.streams.video[0]
+            assert video.duration is not None and video.time_base is not None
+            video_duration = float(video.duration * video.time_base)
+            assert 1.8 <= video_duration <= 2.2
+            # AAC priming, seek preroll and the final padded frame can extend
+            # container time without adding video. Bound them in codec frames.
+            padding = 3 * 1024 / clip.streams.audio[0].codec_context.sample_rate if audio else 0
+            assert clip.duration is not None and 1.8 <= clip.duration / av.time_base <= 2.2 + padding
             assert len(clip.streams.audio) == int(audio)
             if audio:
                 assert clip.streams.audio[0].codec_context.name == "aac"
