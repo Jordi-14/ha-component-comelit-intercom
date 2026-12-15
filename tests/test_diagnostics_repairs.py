@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from unittest.mock import MagicMock
+from types import SimpleNamespace
 
 import pytest
 
@@ -46,6 +47,7 @@ def _make_entry(*, connected: bool = True, has_config: bool = True, session_acti
     coordinator._last_push_probe_at = None
     coordinator._media_recovery_attempts = []
     coordinator._connection_lost = False
+    coordinator.incoming_recovery = SimpleNamespace(pending=False, last_action="idle")
     coordinator._vip_listener = MagicMock() if connected else None
     if coordinator._vip_listener:
         coordinator._vip_listener.last_message_at = None

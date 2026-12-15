@@ -65,7 +65,7 @@ async def test_mt6741w_outbound_keepalive_preserves_call_session_id():
     )
     # Renewal receives the updated counter and uses the outbound ACK regime.
     assert session._inline_reestablish.call_args.args[-1] == 0x6DE7BC40
-    assert session._inline_reestablish.call_args.kwargs["call_end_ts"] == 0
+    assert session._inline_reestablish.call_args.kwargs["call_end_ts"] == int.from_bytes(end[2:6], "little")
 
 
 def test_monitor_outbound_counter_wraps_without_changing_session_bytes():
@@ -81,7 +81,7 @@ async def test_renewal_notifies_the_owner_to_re_check_the_route():
     session = VideoCallSession(client, MagicMock(), on_media_reestablished=lambda: renewed.append(True))
     session._active = True
     session._starting = False
-    session._call_counter = 0x100
+    session._call_counter = 0x6DE6BC40
     end = bytes.fromhex("40 18 40 bc 6d e5 00 03 00 0e")
     client.read_response = AsyncMock(side_effect=[end])
     client.send_binary = AsyncMock()
@@ -91,7 +91,7 @@ async def test_renewal_notifies_the_owner_to_re_check_the_route():
         return args[-1]
 
     session._inline_reestablish = AsyncMock(side_effect=renew)
-    await session._ctpp_monitor_loop(client, MagicMock(), "SB0000042", "SB100001", 0x100, 1, 2)
+    await session._ctpp_monitor_loop(client, MagicMock(), "SB0000042", "SB100001", 0x6DE6BC40, 1, 2)
     assert renewed == [True]
 
 

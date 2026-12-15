@@ -113,6 +113,7 @@ class FakeComelitDevice:
         # server_channel_id → logical channel name (UAUT, UCFG, CTPP, …)
         self._ch: dict[int, str] = {}
         self._ctpp_id: int = 0
+        self._ctp_word = 0
 
         # State counters for dispatching the correct response per phase
         self._ctpp_init_count: int = 0
@@ -260,6 +261,7 @@ class FakeComelitDevice:
         action = struct.unpack_from(">H", body, 6)[0]
 
         if prefix == 0x18C0:
+            self._ctp_word = int.from_bytes(body[2:6], "little") ^ 0x80
             # Distinguish ctpp_init (FLAGS1=[0x00,0x11]) from call_init ([0x00,0x28])
             if body[6:8] == b"\x00\x11":
                 await self._on_ctpp_init()
@@ -294,23 +296,28 @@ class FakeComelitDevice:
     # CTPP message handlers
     # ------------------------------------------------------------------
 
+    def _call_packet(self, prefix, action, flags=0):
+        packet = bytearray(_ctpp_pkt(self._ctpp_id, prefix, action, flags))
+        packet[10:14] = self._ctp_word.to_bytes(4, "little")
+        return bytes(packet)
+
     async def _on_ctpp_init(self) -> None:
         """Respond with 2 dummy ACKs so ctpp_init_sequence doesn't wait 5s each."""
         self._ctpp_init_count += 1
         # 0x1800 ACK (first response consumed by read_response_ctpp)
-        self._write(_ctpp_pkt(self._ctpp_id, 0x1800, 0x0000))
+        self._write(self._call_packet(0x1800, 0x0000))
         # 0x1860/0x0010 renewal signal (second response)
-        self._write(_ctpp_pkt(self._ctpp_id, 0x1860, 0x0010))
+        self._write(self._call_packet(0x1860, 0x0010))
         await self._flush()
 
     async def _on_call_init(self) -> None:
         """Respond with a bare 0x1800 ACK (read by VideoCallSession as resp1)."""
-        self._write(_ctpp_pkt(self._ctpp_id, 0x1800, 0x0000))
+        self._write(self._call_packet(0x1800, 0x0000))
         await self._flush()
 
     async def _on_codec_ack(self) -> None:
         """Respond with call-accepted (0x1840/0x0002) to complete codec exchange."""
-        self._write(_ctpp_pkt(self._ctpp_id, 0x1840, 0x0002))
+        self._write(self._call_packet(0x1840, 0x0002))
         await self._flush()
 
     async def _on_video_config(self) -> None:
@@ -322,7 +329,7 @@ class FakeComelitDevice:
         """
         self._video_config_count += 1
         # 1. Device's CTPP RTPC link message → queued in CTPP.response_queue
-        self._write(_ctpp_pkt(self._ctpp_id, 0x1840, 0x000A))
+        self._write(self._call_packet(0x1840, 0x000A))
         # 2. Device-initiated RTPC channel open → assigns placeholder in client
         dev_req_id = 0xBE00 + self._video_config_count
         self._write(_device_rtpc_open(dev_req_id))
@@ -338,7 +345,7 @@ class FakeComelitDevice:
 
     async def _send_call_end(self, delay: float) -> None:
         await asyncio.sleep(delay)
-        self._write(_ctpp_pkt(self._ctpp_id, 0x1840, 0x0003))  # CALL_END
+        self._write(self._call_packet(0x1840, 0x0003))  # CALL_END
         await self._flush()
 
 

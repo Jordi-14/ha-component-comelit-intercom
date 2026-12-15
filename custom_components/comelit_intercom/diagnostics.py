@@ -36,6 +36,10 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
         "connection": {
             "connected": bool(coordinator._client and coordinator._client.connected),
             "connection_lost": coordinator._connection_lost,
+            "incoming_recovery": {
+                "hint_pending": coordinator.incoming_recovery.pending,
+                "last_action": coordinator.incoming_recovery.last_action,
+            },
             "last_tcp_message_age_s": (
                 round(time.monotonic() - coordinator._client.last_received_at, 2)
                 if coordinator._client and coordinator._client.last_received_at is not None

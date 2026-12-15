@@ -229,6 +229,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ComelitLocalConfigEntry)
         raise ConfigEntryNotReady(f"Unexpected error setting up Comelit device: {err}") from err
 
     entry.runtime_data = coordinator
+    coordinator.incoming_recovery.start()
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

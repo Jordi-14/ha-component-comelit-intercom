@@ -2335,3 +2335,39 @@ async def test_health_refresh_and_user_start_do_not_reconnect_same_identity_twic
         assert await asyncio.wait_for(viewer, 1) is session
         assert await asyncio.wait_for(health, 1) is coord._config
     coord._reconnect.assert_awaited_once()
+
+
+def test_stale_inbound_release_cannot_stop_newer_call():
+    coord = _make_coordinator()
+    coord._video_session = MagicMock()
+    coord.request_video_stop = MagicMock()
+    coord._on_inbound_released(10, MagicMock())
+    coord.request_video_stop.assert_not_called()
+
+
+async def test_release_cleanup_does_not_stop_replacement_session():
+    coord = _make_coordinator()
+    coord._video_session = MagicMock()
+    coord._async_stop_video_locked = AsyncMock()
+    coord._ensure_vip_listener = AsyncMock()
+    await coord._stop_after_release(MagicMock())
+    coord._async_stop_video_locked.assert_not_awaited()
+
+
+async def test_native_pending_ring_replaces_manual_view_before_answer():
+    coord = _make_coordinator()
+    coord._pending_inbound_ring = "SB100001"
+    coord._pending_ring_ts = 123
+    coord._video_session = MagicMock(_inbound=False, active=True)
+    original = coord._video_session
+    original.answer_inbound = AsyncMock()
+    replacement = MagicMock(_inbound=True, active=True, answer_inbound=AsyncMock(return_value=True))
+
+    async def start(entrance, ring_ts):
+        assert (entrance, ring_ts) == ("SB100001", 123)
+        coord._video_session = replacement
+
+    coord.async_start_inbound_video = AsyncMock(side_effect=start)
+    assert await coord.async_answer_inbound()
+    original.answer_inbound.assert_not_awaited()
+    replacement.answer_inbound.assert_awaited_once()

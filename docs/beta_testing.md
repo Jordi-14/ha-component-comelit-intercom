@@ -1,8 +1,8 @@
-# Test Comelit Intercom 2.0.0b1
+# Test Comelit Intercom 2.0.0b6
 
 Requires **Home Assistant 2026.12.2+**. Test one group at a time and record the
 physical result separately from protocol acceptance. Automated tests use fake
-panels; this beta has not been installed or physically tested on your HA.
+panels. Remote media checks are documented separately from physical acceptance.
 
 ## Install and retain a rollback
 
@@ -122,3 +122,21 @@ The **Audio recovery** configuration switch selects the voice-on/audio re-offer 
 During a long view, download integration diagnostics before and after the boundary. `last_audio_packet_age_s`, `audio_rx_packets`, routing discard counts, per-channel receive/queue counts, `renewals` and `audio_enables` distinguish accepted audio from traffic waiting on another channel. The bounded `connection.protocol_trace` contains control metadata and media handles; it contains no credentials, addresses or audio/video payloads. PUSH probe timing is separate from call timing.
 
 Automatic full-session recovery is bounded to three attempts in five minutes; an explicit new manual start resets that budget. A stopped/stale session cannot restart a replacement session. Quiet audio alone is not treated as permission to place a fresh call.
+
+## b6 call isolation and external ring hints
+
+Late packets from a retired call are acknowledged on their own connection.
+Release acknowledgments use the panel's received sequence. The captured
+6741W current-call keepalive format is retained. These corrections are tested
+with interleaved old/new call fixtures; audio continuity across the 90-second
+lease still needs live verification and is not implied by codec negotiation.
+
+Configure optionally accepts **External incoming-call sensor** (a separate
+physical binary sensor). Leave it empty unless that hardware exists. A new ON
+edge gives native signaling a grace interval, then repairs idle registration
+once. It never simulates a ring or starts a manual camera call. During its
+45-second pending window an unavailable native call is reported explicitly.
+Native ringing or Stop clears the hint.
+
+A native pending ring takes priority when Answer is pressed during a manual
+view. A late RELEASE from an older session cannot hang up a replacement.

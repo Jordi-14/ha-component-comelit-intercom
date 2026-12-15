@@ -16,10 +16,12 @@ if TYPE_CHECKING:
 from .channels import Channel, ChannelType
 from .client import IconaBridgeClient
 from .const import DEFAULT_VIDEO_QUALITY, DOMAIN, VIDEO_QUALITY_PROFILES
+from .ctp import parse_ctp_packet
 from .ctpp import ctpp_init_sequence
 from .exceptions import VideoCallError
 from .models import DeviceConfig
 from .protocol import (
+    ack_word,
     advance_call_sequence,
     encode_answer_peer,
     encode_call_accepted,
@@ -35,6 +37,7 @@ from .protocol import (
     encode_stop_media_during_video,
     encode_video_config,
     encode_video_stop,
+    fin_word,
 )
 from .rtp_receiver import RtpReceiver
 from .rtsp_server import LocalRtspServer
@@ -242,6 +245,64 @@ class VideoCallSession:
     # CTPP signaling helpers (shared by start() and _inline_reestablish)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _same_call_connection(data: bytes, counter: int) -> bool:
+        """CTP peers flip bit 7 of the first connection byte, not the call id."""
+        return len(data) >= 6 and ((int.from_bytes(data[2:4], "little") ^ counter) & 0xFF7F) == 0
+
+    async def _ack_other_connection(
+        self,
+        client: IconaBridgeClient,
+        channel: Channel,
+        data: bytes,
+        counter: int,
+        our_addr: str,
+        entrance: str,
+    ) -> bool:
+        """Drain retired/registration frames on their own connection.
+
+        Late media-stop and FIN frames from the previous call must not use
+        or advance a replacement call's counters. A new SYN is only forwarded.
+        """
+        if len(data) < 32 or self._same_call_connection(data, counter):
+            return False
+        self._note("other_connection", flags=data[0], connection=int.from_bytes(data[2:4], "little"))
+        if data[0] == 0xC0:
+            self._forward_ring(data)
+        elif data[0] in (0x20, 0x40, 0x60):
+            word = int.from_bytes(data[2:6], "little")
+            body_length = int.from_bytes(data[6:8], "big")
+            response = ack_word(word) if body_length else fin_word(word)
+            opcode = int.from_bytes(data[8:10], "big") if body_length >= 2 and len(data) >= 10 else -1
+            try:
+                packet = parse_ctp_packet(data)
+                source, destination = packet.destination, packet.source
+            except ValueError:
+                source, destination = our_addr, entrance
+            await client.send_binary(
+                channel,
+                encode_call_response_ack(source, destination, response, prefix=0x1820 if not body_length else 0x1800),
+            )
+            if opcode == 0x0041:
+                await client.send_binary(
+                    channel, encode_call_response_ack(source, destination, response, prefix=0x1820)
+                )
+        return True
+
+    async def _read_call_response(
+        self,
+        client: IconaBridgeClient,
+        channel: Channel,
+        our_addr: str,
+        entrance: str,
+        counter: int,
+    ) -> bytes:
+        for _ in range(20):
+            response = await client.read_response(channel)
+            if not await self._ack_other_connection(client, channel, response, counter, our_addr, entrance):
+                return response
+        raise TimeoutError("Too many unrelated call responses")
+
     async def _run_codec_exchange(
         self,
         client: IconaBridgeClient,
@@ -259,6 +320,8 @@ class VideoCallSession:
                 break
             if len(resp) < 2:
                 break
+            if await self._ack_other_connection(client, ctpp, resp, call_counter, our_addr, entrance_addr):
+                continue
             msg_type = struct.unpack_from("<H", resp, 0)[0]
             action = struct.unpack_from(">H", resp, 6)[0] if len(resp) >= 8 else 0
             _LOGGER.debug(
@@ -329,6 +392,8 @@ class VideoCallSession:
                 break
             if len(resp) < 2:
                 break
+            if await self._ack_other_connection(client, ctpp, resp, call_counter, our_addr, entrance_addr):
+                continue
             msg_type = struct.unpack_from("<H", resp, 0)[0]
             action = struct.unpack_from(">H", resp, 6)[0] if len(resp) >= 8 else 0
             if msg_type in (0x1840, 0x1860) and action == 0x000A:
@@ -900,6 +965,8 @@ class VideoCallSession:
                     continue
                 if len(resp) < 2:
                     continue
+                if await self._ack_other_connection(client, ctpp, resp, self._call_counter, our_addr, entrance_addr):
+                    continue
                 if len(resp) >= 8:
                     self._note(
                         "ctp_rx",
@@ -1002,7 +1069,7 @@ class VideoCallSession:
                     rtpc1_server_id,
                     media_req_id,
                     call_counter,
-                    call_end_ts=call_end_ts if self._inbound else 0,
+                    call_end_ts=call_end_ts,
                 )
                 self._call_counter = call_counter
             _LOGGER.debug("CTPP monitor: re-established, lease renewed")
@@ -1145,7 +1212,7 @@ class VideoCallSession:
 
         # 1. ACK CALL_END — use transform(device_ts) per PCAP; fall back to
         # counter increment if caller did not provide the device timestamp.
-        ack_ts = _transform_device_ts(call_end_ts) if call_end_ts else (call_counter + _CTR_INCR_BYTE5) & 0xFFFFFFFF
+        ack_ts = ack_word(call_end_ts) if call_end_ts else (call_counter + _CTR_INCR_BYTE5) & 0xFFFFFFFF
         await client.send_binary(
             ctpp,
             encode_call_response_ack(our_addr, entrance_addr, ack_ts),
@@ -1173,7 +1240,7 @@ class VideoCallSession:
         await client.send_binary(ctpp, encode_call_init(our_addr, entrance_addr, call_ts))
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
-                await client.read_response(ctpp)
+                await self._read_call_response(client, ctpp, our_addr, entrance_addr, call_counter)
         call_counter = advance_call_sequence(call_counter)
         await client.send_binary(ctpp, encode_call_ack(our_addr, entrance_addr, call_counter))
         call_counter = await self._run_codec_exchange(client, ctpp, our_addr, entrance_addr, call_counter)

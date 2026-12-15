@@ -46,7 +46,8 @@ from .const import (
 from .control import ControlResult, ControlStatus, execute_control
 from .ctpp import _CTR_INCR_BOTH, ctpp_register, ctpp_reregister
 from .door import open_door
-from .exceptions import AuthenticationError, DoorOpenError
+from .exceptions import AuthenticationError, DoorOpenError, VideoCallError
+from .incoming_recovery import IncomingRecovery
 from .models import DeviceConfig, Door, PushEvent
 from .push import register_push, send_push_keepalive
 from .route_identifier import (
@@ -228,6 +229,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # VIP listener needs it to derive outgoing ACK timestamps
         # (ack_ts = init_ts + 0x01010000, PCAP-verified).
         self._ctpp_init_ts: int = 0
+        self.incoming_recovery = IncomingRecovery(self)
         self.audio_reoffer = bool(self.config_entry.options.get("audio_reoffer", True))
         self._last_push_probe_at: float | None = None
         self._media_recovery_attempts: list[float] = []
@@ -256,6 +258,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # cover the standard flow because passive video holds the CTPP
         # channel far past the 45s window).
         self._pending_inbound_ring: str | None = None
+        self._starting_inbound_session: VideoCallSession | None = None
         # Use an insertion-ordered dict to track callbacks (value is always None).
         # This avoids ValueError on removal and preserves iteration order.
         self._push_callbacks: dict[Callable[[PushEvent], None], None] = {}
@@ -1531,6 +1534,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                           for the direct switch-and-open path, which trusts
                           the route the panel was told to move to.
         """
+        recovery = getattr(self, "incoming_recovery", None)
+        if recovery is not None and recovery.pending and not self.inbound_ring_pending:
+            raise VideoCallError(translation_domain=DOMAIN, translation_key="incoming_session_unavailable")
         if self._shutting_down:
             raise RuntimeError("Comelit is shutting down")
         if not self._config:
@@ -1783,6 +1789,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self._recent_rings = {k: t for k, t in self._recent_rings.items() if now - t < RING_DEDUP_WINDOW}
         self._recent_rings[key] = now
         self._last_ring_mono = now
+        if recovery := getattr(self, "incoming_recovery", None):
+            recovery.clear()
         self._inbound_answered = False
         self._pending_inbound_ring = entrance_addr
         self._pending_ring_ts = ring_ts
@@ -1820,8 +1828,11 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             return
         self._recent_rings[key] = now
         self._last_ring_mono = now
+        if recovery := getattr(self, "incoming_recovery", None):
+            recovery.clear()
         self._inbound_answered = False
         self._pending_inbound_ring = entrance_addr
+        self._pending_ring_ts = ring_ts
         # Video is already flowing, so a warm frame makes the snapshot free.
         session = self._video_session
         if session is not None and session.rtp_receiver is not None:
@@ -1875,6 +1886,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             _LOGGER.debug("Inbound: video start already in progress — skipping ring")
             return
 
+        stop_generation = getattr(self, "_video_stop_generation", 0)
         async with self._video_start_lock:
             if not self._client:
                 return
@@ -1898,12 +1910,17 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 on_call_end=lambda: self._on_video_call_end(session),
                 on_timeout=lambda: self._on_video_call_end(session),
                 on_ring=self._on_ring_during_video,
-                on_release=self._on_inbound_released,
+                on_release=lambda cause: self._on_inbound_released(cause, session),
                 on_media_reestablished=self._on_media_reestablished,
             )
+            self._starting_inbound_session = session
             try:
                 renewal_ack_ts = (self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF
                 await session.start_inbound(entrance_addr, ring_ts, renewal_ack_ts=renewal_ack_ts)
+                if stop_generation != getattr(self, "_video_stop_generation", 0):
+                    await session.stop(reason="stopped during inbound startup")
+                    await self._ensure_vip_listener()
+                    return
             except Exception:
                 _LOGGER.warning("Inbound call answer failed", exc_info=True)
                 # This path fires its own missed_call — clear the ring
@@ -1918,6 +1935,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 )
                 await self._ensure_vip_listener()
                 return
+
+            finally:
+                self._starting_inbound_session = None
 
             if self._rtsp_server and session.rtp_receiver:
                 session.rtp_receiver.attach_backchannel_queue(self._rtsp_server.backchannel_queue)
@@ -1968,8 +1988,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """Answer after pending signaling, or enable audio for a manual view."""
         async with self._video_start_lock:
             pass
-        if self._video_session is None:
-            pending = self._pending_inbound_ring
+        pending = self._pending_inbound_ring
+        if self._video_session is None or (pending is not None and not self._video_session._inbound):
             if pending is not None and getattr(self, "_pending_ring_ts", None) is not None:
                 await self.async_start_inbound_video(pending, self._pending_ring_ts)
             else:
@@ -1983,26 +2003,34 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 return False
             accepted = await session.answer_inbound(wait_audio=wait_audio)
             if accepted:
+                if recovery := getattr(self, "incoming_recovery", None):
+                    recovery.clear()
                 self._inbound_answered = True
                 self._pending_inbound_ring = None
             return bool(accepted)
 
-    def _on_inbound_released(self, cause: int) -> None:
+    def _on_inbound_released(self, cause: int, session: VideoCallSession | None = None) -> None:
         """The device ended the ring's call (RELEASE): stop the passive session.
 
         Cause 10 means another receiver (wall monitor, phone, Homebridge)
         answered: that is not a missed call.
         """
+        if (
+            session is not None
+            and session is not self._video_session
+            and session is not getattr(self, "_starting_inbound_session", None)
+        ):
+            return
         if cause == 10 and not self._inbound_answered:
             _LOGGER.info("Ring answered by another receiver")
             self._pending_inbound_ring = None
             self._last_ring_mono = None
         self.request_video_stop()
         self.config_entry.async_create_background_task(
-            self.hass, self._stop_after_release(), "comelit-inbound-released"
+            self.hass, self._stop_after_release(session), "comelit-inbound-released"
         )
 
-    async def _stop_after_release(self) -> None:
+    async def _stop_after_release(self, session: VideoCallSession | None = None) -> None:
         """Stop the released ring's session once it has finished starting.
 
         The RELEASE can arrive while async_start_inbound_video still holds the
@@ -2011,9 +2039,14 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         the session behind.  Wait for the start to finish, then stop, and make
         sure the VIP listener is back.
         """
-        async with self._video_start_lock:
-            pass
-        await self.async_stop_video()
+        if session is None:
+            async with self._video_start_lock:
+                pass
+            await self.async_stop_video()
+        else:
+            async with self._video_start_lock:
+                if self._video_session is session:
+                    await self._async_stop_video_locked()
         await self._ensure_vip_listener()
 
     async def _register_go2rtc_stream(self) -> None:
@@ -2079,6 +2112,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """Mark that the user explicitly requested video to stop."""
         self._video_stopped_by_user = True
         self._video_stop_generation = getattr(self, "_video_stop_generation", 0) + 1
+        recovery = getattr(self, "incoming_recovery", None)
+        if recovery is not None:
+            recovery.clear()
 
     def _start_keepalive(self) -> None:
         """Start the keepalive and registration-lease tasks (cancels previous ones)."""
@@ -2183,6 +2219,24 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 # Don't force-reconnect here; the receive-loop will detect the
                 # dead socket and set client.connected = False within seconds,
                 # which the coordinator's health-check will pick up.
+
+    async def async_refresh_idle_registration(self) -> str:
+        """Refresh registration under the start lock, preserving the running reader."""
+        if not self._client or not self._config or self._shutting_down:
+            return "unavailable"
+        if not self._client.connected:
+            await self._reconnect()
+            return "reconnected"
+        if not self._vip_listener or not self._vip_listener.is_running:
+            await self._ensure_vip_listener()
+            return "listener_restored"
+        channel = self._client.get_channel("CTPP")
+        if channel is None:
+            return "unavailable"
+        timestamp = int(time.time()) & 0xFFFFFFFF
+        await ctpp_reregister(self._client, channel, self._config.apt_address, self._config.apt_subaddress, timestamp)
+        self._ctpp_init_ts = timestamp
+        return "reregistered"
 
     async def _ensure_vip_listener(self) -> None:
         """Start VIP listener if enabled and not already running.

@@ -86,7 +86,8 @@ class IconaBridgeClient:
     def _trace_ctp(self, direction: str, channel: Channel, data: bytes) -> None:
         if not channel.name.startswith("CTPP") or len(data) < 8 or data[1] != 0x18:
             return
-        opcode = int.from_bytes(data[8:10], "big") if len(data) >= 10 else -1
+        body_length = int.from_bytes(data[6:8], "big")
+        opcode = int.from_bytes(data[8:10], "big") if body_length >= 2 and len(data) >= 10 else -1
         item: dict[str, int | float | str] = {
             "at": round(time.monotonic() - self._trace_started, 3),
             "direction": direction,
@@ -97,6 +98,8 @@ class IconaBridgeClient:
             "body_length": int.from_bytes(data[6:8], "big"),
             "opcode": opcode,
         }
+        if opcode == 0x0070 and len(data) >= 21 and body_length >= 13:
+            item["voice_status"] = data[20]
         if opcode == 0x000E and len(data) >= 11:
             item["cause"] = data[10]
         if opcode == 0x0011 and len(data) >= 18:
