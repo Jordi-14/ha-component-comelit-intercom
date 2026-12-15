@@ -7,6 +7,7 @@ import contextlib
 import logging
 import struct
 import time
+from collections import deque
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -19,6 +20,7 @@ from .ctpp import ctpp_init_sequence
 from .exceptions import VideoCallError
 from .models import DeviceConfig
 from .protocol import (
+    advance_call_sequence,
     encode_answer_peer,
     encode_call_accepted,
     encode_call_ack,
@@ -118,6 +120,7 @@ class VideoCallSession:
         selector_handshake: bool = False,
         registration_ack_ts: int = 0,
         on_ctpp_init: Callable[[int], None] | None = None,
+        audio_reoffer: bool = True,
         on_media_reestablished: Callable[[], None] | None = None,
     ) -> None:
         if video_quality not in VIDEO_QUALITY_PROFILES:
@@ -139,6 +142,7 @@ class VideoCallSession:
         # (10 = answered by another receiver, 0 = caller left / timed out).
         self._on_release = on_release
         self._config = config
+        self._audio_reoffer = audio_reoffer
         self._auto_timeout = auto_timeout
         self._external_rtsp = rtsp_server is not None
         self._on_call_end = on_call_end
@@ -154,6 +158,10 @@ class VideoCallSession:
         self._ctpp_task: asyncio.Task[None] | None = None
         self._active = False
         self._starting = False
+        self._trace: deque[dict[str, int | float | str]] = deque(maxlen=128)
+        self._trace_started = time.monotonic()
+        self.renewal_count = 0
+        self.audio_enable_count = 0
         self._device_rtpc_req_id: int = 0
         # True when this session opened CTPP itself (notifications OFF).
         # False when reusing the coordinator-opened channel (notifications ON).
@@ -291,7 +299,7 @@ class VideoCallSession:
                     _LOGGER.debug("Codec exchange complete (call accepted)")
                     return call_counter
                 else:
-                    call_counter += _CTR_INCR_BYTE4
+                    call_counter = advance_call_sequence(call_counter)
                     await client.send_binary(
                         ctpp,
                         encode_call_response_ack(our_addr, entrance_addr, call_counter),
@@ -489,7 +497,7 @@ class VideoCallSession:
             # Send codec msg with our own incremented counter.
             # PCAP-verified: only +0x00010000 between call_init and codec
             # (byte[4] increments by 1, byte[5] stays).
-            call_counter += _CTR_INCR_BYTE4
+            call_counter = advance_call_sequence(call_counter)
             codec_ack = encode_call_ack(our_addr, entrance_addr, call_counter)
             await client.send_binary(ctpp, codec_ack)
 
@@ -529,7 +537,7 @@ class VideoCallSession:
             # #17 while device opens its own RTPC at #18. If we wait for device RTPC
             # first, the device doesn't enter the correct state for HANGUP/ZERO recovery.
             # PCAP: call_counter +0x00010000 (byte[4] +1) for video config DATA message.
-            call_counter += _CTR_INCR_BYTE4
+            call_counter = advance_call_sequence(call_counter)
             vid_config = self._encode_video_config(our_addr, entrance_addr, media_req_id, call_counter)
             await client.send_binary(ctpp, vid_config)
             _LOGGER.debug("Sent video config (before device RTPC), our_counter=0x%08X", call_counter)
@@ -623,7 +631,7 @@ class VideoCallSession:
                         entrance_addr,
                         apt_addr,
                         call_counter,
-                        media_req_id,
+                        rtpc1.server_channel_id,
                     )
                 )
 
@@ -704,7 +712,7 @@ class VideoCallSession:
             callee = self._config.apt_address
 
             def next_counter() -> int:
-                self._call_counter = (self._call_counter + _CTR_INCR_BYTE4) & 0xFFFFFFFF
+                self._call_counter = advance_call_sequence(self._call_counter)
                 return self._call_counter
 
             packets = [encode_call_end(our_addr, callee, next_counter())]
@@ -756,7 +764,7 @@ class VideoCallSession:
             entrance = self._outbound_entrance
 
             def next_counter() -> int:
-                self._call_counter = (self._call_counter + _CTR_INCR_BYTE4) & 0xFFFFFFFF
+                self._call_counter = advance_call_sequence(self._call_counter)
                 return self._call_counter
 
             # Proven teardown (field-measured 2026-11-26/27): RELEASE
@@ -892,6 +900,15 @@ class VideoCallSession:
                     continue
                 if len(resp) < 2:
                     continue
+                if len(resp) >= 8:
+                    self._note(
+                        "ctp_rx",
+                        flags=resp[0],
+                        connection=int.from_bytes(resp[2:4], "little"),
+                        seq=resp[4],
+                        ack=resp[5],
+                        opcode=int.from_bytes(resp[8:10], "big") if len(resp) >= 10 else -1,
+                    )
                 self._note_peer_frame(resp)
                 msg_type = struct.unpack_from("<H", resp, 0)[0]
                 action = struct.unpack_from(">H", resp, 6)[0] if len(resp) >= 8 else 0
@@ -971,6 +988,7 @@ class VideoCallSession:
         if self._starting:
             _LOGGER.info("Device ended startup before media; not attempting automatic takeover")
             return None
+        self._note("call_end")
         sub = struct.unpack_from(">H", data, 8)[0] if len(data) >= 10 else 0
         _LOGGER.debug("CTPP monitor: CALL_END received (sub=0x%04X) — re-establishing", sub)
         call_end_ts = struct.unpack_from("<I", data, 2)[0] if len(data) >= 6 else 0
@@ -1054,7 +1072,7 @@ class VideoCallSession:
         """
         if self._inbound:
             return _transform_device_ts(struct.unpack_from("<I", data, 2)[0])
-        self._call_counter = (self._call_counter + _CTR_INCR_BYTE4) & 0xFFFFFFFF
+        self._call_counter = advance_call_sequence(self._call_counter)
         return self._call_counter
 
     def _forward_ring(self, data: bytes) -> None:
@@ -1156,7 +1174,7 @@ class VideoCallSession:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
                 await client.read_response(ctpp)
-        call_counter += _CTR_INCR_BYTE4
+        call_counter = advance_call_sequence(call_counter)
         await client.send_binary(ctpp, encode_call_ack(our_addr, entrance_addr, call_counter))
         call_counter = await self._run_codec_exchange(client, ctpp, our_addr, entrance_addr, call_counter)
 
@@ -1165,7 +1183,7 @@ class VideoCallSession:
             ctpp,
             encode_rtpc_link(our_addr, entrance_addr, rtpc1_server_id, call_counter),
         )
-        call_counter += _CTR_INCR_BYTE4
+        call_counter = advance_call_sequence(call_counter)
         await client.send_binary(
             ctpp,
             self._encode_video_config(our_addr, entrance_addr, media_req_id, call_counter),
@@ -1178,11 +1196,11 @@ class VideoCallSession:
 
         # A new call needs an initial audio peer, just as manual self-view
         # does. The app's 0x1860/flag=0 peer belongs to hangup, not answer.
-        call_counter += _CTR_INCR_BYTE4
-        await client.send_binary(
-            ctpp,
-            encode_answer_peer(our_addr, entrance_addr, call_counter, extended=True),
+        call_counter = await self._enable_call_audio(
+            client, ctpp, our_addr, entrance_addr, rtpc1_server_id, call_counter
         )
+        self.renewal_count = getattr(self, "renewal_count", 0) + 1
+        self._note("renewed", audio_handle=rtpc1_server_id, video_handle=media_req_id)
         self._outbound_device_rtpc = device_rtpc
         self._start_outbound_audio()
 
@@ -1198,7 +1216,7 @@ class VideoCallSession:
         """Keep the selector/6701W ZERO out of the 6741W manual-audio flow."""
         if self._protocol_profile == "6741w" and not self._selector_handshake:
             return counter
-        counter += _CTR_INCR_BYTE4
+        counter = advance_call_sequence(counter)
         await self._client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance, counter, prefix=0x1840))
         _LOGGER.debug("Sent selector/6701W initial ZERO, counter=0x%08X", counter)
         return counter
@@ -1211,7 +1229,7 @@ class VideoCallSession:
         entrance_addr: str,
         apt_addr: str,
         call_counter: int,
-        media_req_id: int,
+        audio_req_id: int,
     ) -> None:
         """Run answer sequence as a background task (fire-and-forget)."""
         try:
@@ -1222,7 +1240,7 @@ class VideoCallSession:
                 entrance_addr,
                 apt_addr,
                 call_counter,
-                media_req_id,
+                audio_req_id,
             )
         except Exception:
             _LOGGER.warning("Answer sequence failed — continuing with video only", exc_info=True)
@@ -1235,7 +1253,7 @@ class VideoCallSession:
         entrance_addr: str,
         apt_addr: str,
         call_counter: int,
-        media_req_id: int,
+        audio_req_id: int,
     ) -> None:
         """Send peer/accept (0x1840/0x0070) to signal "call answered".
 
@@ -1248,13 +1266,46 @@ class VideoCallSession:
         _ctpp_monitor_loop may have sent during the 6s readiness wait.
         """
         async with self._ctpp_lock:
-            self._call_counter += _CTR_INCR_BYTE4
-            await client.send_binary(
-                ctpp,
-                encode_answer_peer(our_addr, entrance_addr, self._call_counter, extended=True),
+            self._call_counter = await self._enable_call_audio(
+                client, ctpp, our_addr, entrance_addr, audio_req_id, self._call_counter
             )
         self._start_outbound_audio()
         _LOGGER.info("Answer peer/accept (0x70) sent")
+
+    def _note(self, event: str, **fields: int | str) -> None:
+        """Keep bounded protocol metadata, never credentials, media or addresses."""
+        trace = getattr(self, "_trace", None)
+        if trace is not None:
+            trace.append({"at": round(time.monotonic() - self._trace_started, 3), "event": event, **fields})
+
+    @property
+    def protocol_trace(self) -> list[dict[str, int | float | str]]:
+        """Return a snapshot for diagnostics."""
+        return list(self._trace)
+
+    async def _enable_call_audio(
+        self,
+        client: IconaBridgeClient,
+        ctpp: Channel,
+        our_addr: str,
+        entrance_addr: str,
+        audio_handle: int,
+        counter: int,
+    ) -> int:
+        """Enable voice and re-offer audio on its current RTPC handle.
+
+        Preserve the captured 6741W peer/address format. The follow-up
+        MEDIAREQ is shared by the independent client implementations.
+        The caller holds the CTPP lock; video handles must not be used here.
+        """
+        counter = advance_call_sequence(counter)
+        await client.send_binary(ctpp, encode_answer_peer(our_addr, entrance_addr, counter, extended=True))
+        if getattr(self, "_audio_reoffer", True):
+            counter = advance_call_sequence(counter)
+            await client.send_binary(ctpp, encode_rtpc_link(our_addr, entrance_addr, audio_handle, counter))
+        self.audio_enable_count = getattr(self, "audio_enable_count", 0) + 1
+        self._note("audio_enabled", audio_handle=audio_handle, reoffer=int(getattr(self, "_audio_reoffer", True)))
+        return counter
 
     def _start_outbound_audio(self) -> None:
         """Connect RTSP microphone frames to the panel's current RTPC channel."""
@@ -1516,7 +1567,7 @@ class VideoCallSession:
 
     def _next_counter(self) -> int:
         """Advance our seq (byte 4) and stamp the device's expected ack (byte 5)."""
-        counter = (self._call_counter + _CTR_INCR_BYTE4) & 0xFFFFFFFF
+        counter = advance_call_sequence(self._call_counter)
         if self._peer_ack is not None:
             counter = (counter & 0x00FFFFFF) | (self._peer_ack << 24)
         self._call_counter = counter
@@ -1657,7 +1708,7 @@ class VideoCallSession:
                     try:
                         data = ch.response_queue.get_nowait()
                         if len(data) >= 12:
-                            receiver.receive_tcp_rtp(data)
+                            receiver.receive_tcp_rtp(data, handle=ch.server_channel_id)
                     except asyncio.QueueEmpty:
                         pass
                 await asyncio.sleep(0.001)
@@ -1680,7 +1731,7 @@ class VideoCallSession:
             if self._inbound:
                 self._next_counter()
             else:
-                self._call_counter += _CTR_INCR_BYTE4
+                self._call_counter = advance_call_sequence(self._call_counter)
             payload = encode_door_open_during_video(
                 our_addr,
                 entrance_addr,

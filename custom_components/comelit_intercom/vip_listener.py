@@ -163,6 +163,8 @@ class VipEventListener:
         # previous ACK was not accepted.
         self._last_seen_ts: dict[tuple[int, int], tuple[int, float]] = {}
         self._retransmit_window: float = 10.0  # seconds
+        self.last_message_at: float | None = None
+        self.last_release_cause: int | None = None
 
     @property
     def is_running(self) -> bool:
@@ -229,9 +231,18 @@ class VipEventListener:
             return
 
         prefix = msg["prefix"]
+        self.last_message_at = time.monotonic()
         action = msg["action"]
         ts = msg["timestamp"]
         addresses = msg["addresses"]
+
+        # A three-byte CSP RELEASE is not a relay event. Legacy event names
+        # describe the body length, so a refused call otherwise looks like
+        # ACTION_DOOR_OPENED. Keep command acceptance in the control matcher.
+        if prefix == PREFIX_VIP_EVENT and action == ACTION_DOOR_OPENED and msg.get("flags") == 0x000E:
+            self.last_release_cause = data[10] if len(data) > 10 else None
+            _LOGGER.debug("VIP call released (cause=%s)", self.last_release_cause)
+            return
 
         # Detect retransmits: device resending the same (prefix, action, ts)
         # means our previous ACK was not accepted.

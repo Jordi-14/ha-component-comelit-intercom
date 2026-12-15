@@ -153,7 +153,7 @@ async def test_closing_manual_view_hangs_up_without_blocking_cleanup(failure):
     session._cleanup.assert_awaited_once()
     if failure != "missing_channel":
         packet = client.send_binary.call_args_list[0].args[1]
-        assert packet == encode_call_release("SB0000061", "SB100001", 0xDB00AE06)
+        assert packet == encode_call_release("SB0000061", "SB100001", 0xDA00AE06)
         assert packet[6:12] == b"\x00\x03\x00\x0e\x00\x00"
         if failure is None:
             sent = [call.args[1] for call in client.send_binary.call_args_list]

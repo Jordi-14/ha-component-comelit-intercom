@@ -114,3 +114,11 @@ To roll back, restore the saved component folder, restart HA and hard-refresh
 browsers. Existing unique IDs are retained. If the config entry or frontend
 state still prevents rollback, restore the full HA backup from before the beta.
 Keep that backup until physical testing is complete.
+
+## Audio recovery and media diagnostics (b5)
+
+The **Audio recovery** configuration switch selects the voice-on/audio re-offer sequence for new manual calls. Leave it on for normal beta testing. To compare behavior, stop the call, change the switch, then open a fresh view. Changing it does not rewrite an existing call. The same setting is in Configure.
+
+During a long view, download integration diagnostics before and after the boundary. `last_audio_packet_age_s`, `audio_rx_packets`, routing discard counts, per-channel receive/queue counts, `renewals` and `audio_enables` distinguish accepted audio from traffic waiting on another channel. The bounded `connection.protocol_trace` contains control metadata and media handles; it contains no credentials, addresses or audio/video payloads. PUSH probe timing is separate from call timing.
+
+Automatic full-session recovery is bounded to three attempts in five minutes; an explicit new manual start resets that budget. A stopped/stale session cannot restart a replacement session. Quiet audio alone is not treated as permission to place a fresh call.

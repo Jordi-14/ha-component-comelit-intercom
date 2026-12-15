@@ -404,6 +404,7 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
                     vol.Required(
                         "protocol_profile", default=self._config_entry.options.get("protocol_profile", "6741w")
                     ): vol.In(["6741w", "6701w"]),
+                    vol.Required("audio_reoffer", default=self._config_entry.options.get("audio_reoffer", True)): bool,
                     vol.Required("ring_video", default=self._config_entry.options.get("ring_video", False)): bool,
                     vol.Required(
                         "shared_panel_mode", default=self._config_entry.options.get("shared_panel_mode", False)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.0.0b5
+
+- Exclude call RELEASE/refusal packets from door-opened events.
+- Enable voice and re-offer the correct audio RTPC handle on initial setup and renewal; add an Audio recovery switch for controlled comparisons.
+- Validate RTP CSRC, extension and padding fields; track audio freshness, loss and routing discards.
+- Add bounded protocol traces, renewal counters and PUSH-probe timing to diagnostics.
+- Preserve the independent ACK byte when CTP sequence numbers wrap; mark the first outgoing RTP audio packet.
+- Bound repeated automatic media recovery and ignore stale completion callbacks.
+
 ## 2.0.0b4
 
 - Transfer calls started by a native player thumbnail to its live viewers, so closing the last viewer releases the intercom.

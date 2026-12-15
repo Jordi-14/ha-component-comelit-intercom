@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.comelit_intercom.diagnostics import async_get_config_entry_diagnostics
 from custom_components.comelit_intercom.repairs import async_create_fix_flow
+from custom_components.comelit_intercom.rtp_receiver import RtpReceiver
 
 
 async def test_media_diagnostics_report_received_size_and_audio_flow():
@@ -38,14 +39,26 @@ def _make_entry(*, connected: bool = True, has_config: bool = True, session_acti
     coordinator = MagicMock()
     coordinator._client = MagicMock()
     coordinator._client.connected = connected
+    coordinator._client.last_received_at = None
+    coordinator._client.channel_diagnostics = {}
+    coordinator._client.protocol_trace = []
+    coordinator._client.unrouted_binary_frames = 0
+    coordinator._last_push_probe_at = None
+    coordinator._media_recovery_attempts = []
     coordinator._connection_lost = False
     coordinator._vip_listener = MagicMock() if connected else None
+    if coordinator._vip_listener:
+        coordinator._vip_listener.last_message_at = None
     coordinator.video_session = MagicMock() if session_active else None
     if session_active:
         coordinator.video_session.active = True
+        coordinator.video_session.rtp_receiver = RtpReceiver("127.0.0.1")
+        coordinator.video_session.renewal_count = 0
+        coordinator.video_session.audio_enable_count = 0
+        coordinator.video_session.protocol_trace = []
         coordinator.video_session.rtp_receiver.last_video_packet_at = None
     coordinator.rtsp_url = "rtsp://127.0.0.1:8557/live"
-    coordinator.rtsp_server = MagicMock()
+    coordinator.rtsp_server = MagicMock(backchannel_rx_count=0)
 
     if has_config:
         coordinator.device_config = MagicMock()
@@ -59,6 +72,7 @@ def _make_entry(*, connected: bool = True, has_config: bool = True, session_acti
 
     entry = MagicMock()
     entry.runtime_data = coordinator
+    entry.options = {}
     entry.data = {"host": "192.168.1.111", "port": 64100, "token": "secret_token_here"}
     return entry
 
@@ -126,3 +140,10 @@ class TestRepairs:
     async def test_unknown_issue_raises_value_error(self):
         with pytest.raises(ValueError, match="Unknown issue"):
             await async_create_fix_flow(MagicMock(), "nonexistent_issue", None)
+
+
+async def test_diagnostics_are_json_serializable():
+    import json
+
+    result = await async_get_config_entry_diagnostics(MagicMock(), _make_entry(session_active=True))
+    assert "secret_token_here" not in json.dumps(result)

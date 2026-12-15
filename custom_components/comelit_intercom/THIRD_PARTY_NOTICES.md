@@ -17,6 +17,12 @@ comelit-client and the community. The beta adapts these pinned sources:
 - [frenck/ha-component-comelit-intercom](https://github.com/frenck/ha-component-comelit-intercom/tree/a99e97da47f41e105bd917bf75aac463b50f5f33): GPL-3.0: local brand assets.
 - [NunoFilipeSantos/ha-component-comelit-intercom](https://github.com/NunoFilipeSantos/ha-component-comelit-intercom/tree/1ac7ff6c0e0b7e2e60089582ae535ee2d7230b84): GPL-3.0: ring-only event/shared-panel design adapted to the new core.
 
+Media setup and parser hardening were cross-checked against:
+
+- [mmattia09/homeassistant-comelit](https://github.com/mmattia09/homeassistant-comelit/tree/792783c6ff4df7b6b49f9d7107110258d367309b): MIT; audio activation/re-offer sequence and RTP header validation.
+- [zmanuel1234/homebridge-comelit-doorbell](https://github.com/zmanuel1234/homebridge-comelit-doorbell/tree/f804271f2cf89fceab87648549282fab02e7358b): Apache-2.0; call/media semantics and audio activation sequence.
+- [cuchipandy incoming-session-recovery](https://github.com/cuchipandy/comelit-cuchicodex/tree/4f1b9e8581301d90d5889e93ca67af356e447233): Apache-2.0; refusal-event guard and capture-derived regression.
+
 The new control matcher was cross-checked against the published CTP behavior
 in ttmx/comelit-vip and zmanuel1234/homebridge-comelit-doorbell, and shared
 registration findings in simllll/hass-comelit-icona. The packet codec in ctp.py

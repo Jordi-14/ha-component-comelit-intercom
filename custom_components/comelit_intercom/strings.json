@@ -78,6 +78,9 @@
       },
       "ring_video": {
         "name": "Video on ring"
+      },
+      "audio_recovery": {
+        "name": "Audio recovery"
       }
     },
     "number": {
@@ -98,7 +101,8 @@
           "ring_video": "Start passive video when ringing",
           "shared_panel_mode": "Shared panel mode",
           "multi_entrance": "Enable camera/door selector controls",
-          "protocol_profile": "Answer protocol profile"
+          "protocol_profile": "Answer protocol profile",
+          "audio_reoffer": "Audio recovery (new manual calls)"
         },
         "data_description": {
           "enable_notifications": "Receive doorbell ring and missed call events from the intercom",

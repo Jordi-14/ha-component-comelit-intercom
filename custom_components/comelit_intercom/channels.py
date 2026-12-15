@@ -45,6 +45,7 @@ class Channel:
     open_response_body: bytes = b""
     response_queue: asyncio.Queue[bytes] = field(default_factory=asyncio.Queue)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    received_frames: int = 0
 
     def next_sequence(self) -> int:
         """Return the next sequence number and advance by 2 (client uses even, device odd)."""

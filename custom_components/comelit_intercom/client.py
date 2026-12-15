@@ -8,6 +8,7 @@ import logging
 import socket
 import struct
 import time
+from collections import deque
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -53,11 +54,55 @@ class IconaBridgeClient:
         self._push_callback: Callable[[dict[str, Any]], None] | None = None
         self._connected = False
         self._disconnect_callback: Callable[[], None] | None = None
+        self.last_received_at: float | None = None
+        self.unrouted_binary_frames = 0
+        self._protocol_trace: deque[dict[str, int | float | str]] = deque(maxlen=128)
+        self._trace_started = time.monotonic()
 
     @property
     def connected(self) -> bool:
         """Return True if the TCP connection is active."""
         return self._connected
+
+    @property
+    def channel_diagnostics(self) -> dict[str, dict[str, int | bool]]:
+        """Expose media routing health without payloads or authentication channels."""
+        return {
+            name: {
+                "handle": channel.server_channel_id,
+                "open": channel.is_open,
+                "received_frames": channel.received_frames,
+                "queued_frames": channel.response_queue.qsize(),
+            }
+            for name, channel in self._channels.items()
+            if name.startswith(("RTPC", "UDPM", "CTPP"))
+        }
+
+    @property
+    def protocol_trace(self) -> list[dict[str, int | float | str]]:
+        """Return bounded control metadata without message bodies or addresses."""
+        return list(self._protocol_trace)
+
+    def _trace_ctp(self, direction: str, channel: Channel, data: bytes) -> None:
+        if not channel.name.startswith("CTPP") or len(data) < 8 or data[1] != 0x18:
+            return
+        opcode = int.from_bytes(data[8:10], "big") if len(data) >= 10 else -1
+        item: dict[str, int | float | str] = {
+            "at": round(time.monotonic() - self._trace_started, 3),
+            "direction": direction,
+            "flags": data[0],
+            "connection": int.from_bytes(data[2:4], "little"),
+            "seq": data[4],
+            "ack": data[5],
+            "body_length": int.from_bytes(data[6:8], "big"),
+            "opcode": opcode,
+        }
+        if opcode == 0x000E and len(data) >= 11:
+            item["cause"] = data[10]
+        if opcode == 0x0011 and len(data) >= 18:
+            item["medium"] = int.from_bytes(data[10:12], "little")
+            item["media_handle"] = int.from_bytes(data[16:18], "little")
+        self._protocol_trace.append(item)
 
     async def connect(self) -> None:
         """Open TCP connection to the device."""
@@ -222,6 +267,12 @@ class IconaBridgeClient:
 
     def _dispatch(self, request_id: int, body: bytes) -> None:
         """Dispatch a received packet to the appropriate handler."""
+        self.last_received_at = time.monotonic()
+        for channel in self._channels.values():
+            if channel.server_channel_id == request_id and channel.is_open:
+                channel.received_frames += 1
+                self._trace_ctp("rx", channel, body)
+                break
         if request_id == 0:
             self._dispatch_command_response(body)
             return
@@ -259,6 +310,7 @@ class IconaBridgeClient:
             except Exception:
                 _LOGGER.debug("Failed to decode unsolicited body on channel %d", request_id)
         else:
+            self.unrouted_binary_frames += 1
             _LOGGER.debug("Unsolicited binary on channel %d, %d bytes", request_id, len(body))
 
     def _dispatch_command_response(self, body: bytes) -> None:
@@ -482,6 +534,7 @@ class IconaBridgeClient:
             raise ProtocolError(f"Channel {channel.name} not open")
         packet = encode_header(len(data), channel.server_channel_id) + data
         await self._send(packet)
+        self._trace_ctp("tx", channel, data)
 
     async def read_response(self, channel: Channel) -> bytes:
         """Wait for a response on a specific channel.

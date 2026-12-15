@@ -36,7 +36,26 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
         "connection": {
             "connected": bool(coordinator._client and coordinator._client.connected),
             "connection_lost": coordinator._connection_lost,
+            "last_tcp_message_age_s": (
+                round(time.monotonic() - coordinator._client.last_received_at, 2)
+                if coordinator._client and coordinator._client.last_received_at is not None
+                else None
+            ),
+            "channels": coordinator._client.channel_diagnostics if coordinator._client else {},
+            "protocol_trace": coordinator._client.protocol_trace if coordinator._client else [],
+            "unrouted_binary_frames": coordinator._client.unrouted_binary_frames if coordinator._client else 0,
             "vip_listener_active": bool(coordinator._vip_listener and coordinator._vip_listener.is_running),
+            "last_vip_message_age_s": (
+                round(time.monotonic() - coordinator._vip_listener.last_message_at, 2)
+                if coordinator._vip_listener and coordinator._vip_listener.last_message_at is not None
+                else None
+            ),
+            "last_push_probe_age_s": (
+                round(time.monotonic() - coordinator._last_push_probe_at, 2)
+                if coordinator._last_push_probe_at is not None
+                else None
+            ),
+            "media_recovery_attempts": len(coordinator._media_recovery_attempts),
         },
         "video": {
             "requested_quality": entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
@@ -48,6 +67,24 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Comelit
                 else None
             ),
             "audio_rx_packets": receiver._audio_packet_count if receiver else 0,
+            "last_audio_packet_age_s": (
+                round(time.monotonic() - receiver.last_audio_packet_at, 2)
+                if receiver and receiver.last_audio_packet_at is not None
+                else None
+            ),
+            "audio_ssrc": receiver.audio_ssrc if receiver else None,
+            "audio_lost_packets": receiver.audio_lost_packets if receiver else 0,
+            "audio_duplicate_packets": receiver.audio_duplicate_packets if receiver else 0,
+            "audio_reordered_packets": receiver.audio_reordered_packets if receiver else 0,
+            "raw_udp_packets": receiver.raw_udp_packets if receiver else 0,
+            "raw_tcp_packets": receiver.raw_tcp_packets if receiver else 0,
+            "discarded_udp_packets": receiver.discarded_udp_packets if receiver else 0,
+            "invalid_rtp_packets": receiver.invalid_rtp_packets if receiver else 0,
+            "media_handles": dict(receiver.media_handles) if receiver else {},
+            "discarded_handles": dict(receiver.discarded_handles) if receiver else {},
+            "renewals": video.renewal_count if video else 0,
+            "audio_enables": video.audio_enable_count if video else 0,
+            "protocol_trace": video.protocol_trace if video else [],
             "mic_rx_packets": rtsp.backchannel_rx_count if rtsp else 0,
             "mic_tx_frames": receiver.audio_tx_real_count if receiver else 0,
             "silence_tx_frames": receiver.audio_tx_silence_count if receiver else 0,

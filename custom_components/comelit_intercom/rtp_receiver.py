@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 from .protocol import HEADER_SIZE, ICONA_BRIDGE_PORT
 from .route_identifier import fingerprint
+from .rtp_packet import parse_rtp_packet
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,6 +126,18 @@ class RtpReceiver:
 
         # Audio packet counter (for logging/stats)
         self._audio_packet_count = 0
+        self.last_audio_packet_at: float | None = None
+        self.audio_ssrc: int | None = None
+        self.audio_lost_packets = 0
+        self.audio_duplicate_packets = 0
+        self.audio_reordered_packets = 0
+        self._last_audio_sequence: int | None = None
+        self.invalid_rtp_packets = 0
+        self.raw_udp_packets = 0
+        self.raw_tcp_packets = 0
+        self.discarded_udp_packets = 0
+        self.media_handles: dict[str, int] = {}
+        self.discarded_handles: dict[str, int] = {}
 
         # Latest decoded JPEG frame
         self._latest_frame: bytes | None = None
@@ -325,7 +338,7 @@ class RtpReceiver:
                 rtp_header = struct.pack(
                     ">BBHII",
                     0x80,  # V=2, P=0, X=0, CC=0
-                    0x08,  # M=0, PT=8 (PCMA G.711 A-law)
+                    0x88 if seq == 0 else 0x08,  # mark the first packet of this sender
                     seq & 0xFFFF,
                     ts & 0xFFFFFFFF,
                     ssrc,
@@ -413,13 +426,16 @@ class RtpReceiver:
         except asyncio.CancelledError:
             pass
 
-    def receive_tcp_rtp(self, data: bytes) -> None:
+    def receive_tcp_rtp(self, data: bytes, *, handle: int | None = None) -> None:
         """Process a TCP RTP packet from RTPC2 (ICONA header already stripped).
 
         The client strips the 8-byte ICONA header before queuing binary data
         on channels, so TCP video arrives as raw RTP starting with 0x80.
         """
+        self.raw_tcp_packets += 1
+        self._count_handle(self.media_handles, handle)
         if len(data) < 12:
+            self.invalid_rtp_packets += 1
             return
         self._media_packet_count += 1
         self._tcp_media_packet_count += 1
@@ -429,14 +445,20 @@ class RtpReceiver:
 
     def _on_udp_packet(self, data: bytes) -> None:
         """Process a received UDP packet — extract RTP and queue NAL units."""
+        self.raw_udp_packets += 1
         if len(data) < HEADER_SIZE + 12:
+            self.discarded_udp_packets += 1
             return
 
         req_id = struct.unpack_from("<H", data, 4)[0]
 
         if req_id == self._media_req_id or (self._audio_req_id and req_id == self._audio_req_id):
+            self._count_handle(self.media_handles, req_id)
             # Strip 8-byte ICONA header AND Comelit trailer using body_len
             body_len = struct.unpack_from("<H", data, 2)[0]
+            if body_len < 12 or HEADER_SIZE + body_len > len(data):
+                self.invalid_rtp_packets += 1
+                return
             raw_rtp = data[HEADER_SIZE : HEADER_SIZE + body_len]
 
             self._media_packet_count += 1
@@ -453,15 +475,25 @@ class RtpReceiver:
 
         elif req_id == self._control_req_id:
             _LOGGER.debug("Received UDP control response (%d bytes)", len(data))
+        else:
+            self.discarded_udp_packets += 1
+            self._count_handle(self.discarded_handles, req_id)
+
+    @staticmethod
+    def _count_handle(counts: dict[str, int], handle: int | None) -> None:
+        """Keep bounded routing metadata for diagnosing dropped media."""
+        key = f"0x{handle:04x}" if handle is not None else "unspecified"
+        if key not in counts and len(counts) >= 32:
+            key = "other"
+        counts[key] = counts.get(key, 0) + 1
 
     def _process_rtp(self, rtp: bytes) -> None:
         """Parse RTP packet — route to audio or H.264 pipeline by payload type."""
-        byte0 = rtp[0]
-        version = (byte0 >> 6) & 0x03
-        if version != 2:
+        packet = parse_rtp_packet(rtp)
+        if packet is None:
+            self.invalid_rtp_packets += 1
             return
-
-        payload_type = rtp[1] & 0x7F
+        payload_type = packet.payload_type
         if payload_type in (0, 8):
             # G.711 audio: PT 0 = PCMU (μ-law), PT 8 = PCMA (A-law)
             self._process_audio_rtp(rtp, payload_type)
@@ -498,7 +530,7 @@ class RtpReceiver:
                     with contextlib.suppress(Exception):
                         self.on_video_ssrc(ssrc)
 
-        nal_data = rtp[12:]  # Skip 12-byte RTP header
+        nal_data = packet.payload
         if not nal_data:
             return
 
@@ -547,9 +579,25 @@ class RtpReceiver:
 
     def _process_audio_rtp(self, rtp: bytes, payload_type: int) -> None:
         """Extract raw G.711 audio payload and push to RTSP fanout queue."""
-        audio_payload = rtp[12:]  # Skip 12-byte RTP header
-        if not audio_payload:
+        packet = parse_rtp_packet(rtp)
+        if packet is None:
+            self.invalid_rtp_packets += 1
             return
+        audio_payload = packet.payload
+        if self.audio_ssrc != packet.ssrc:
+            self.audio_ssrc = packet.ssrc
+            self._last_audio_sequence = None
+        if self._last_audio_sequence is not None:
+            distance = (packet.sequence - self._last_audio_sequence) & 0xFFFF
+            if distance == 0:
+                self.audio_duplicate_packets += 1
+            elif distance < 0x8000:
+                self.audio_lost_packets += distance - 1
+            else:
+                self.audio_reordered_packets += 1
+        if self._last_audio_sequence is None or 0 < (packet.sequence - self._last_audio_sequence) & 0xFFFF < 0x8000:
+            self._last_audio_sequence = packet.sequence
+        self.last_audio_packet_at = time.monotonic()
         self._audio_packet_count += 1
         if _LOGGER.isEnabledFor(logging.DEBUG) and self._audio_packet_count <= 3:
             _LOGGER.debug(

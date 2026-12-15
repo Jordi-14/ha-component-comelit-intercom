@@ -228,6 +228,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # VIP listener needs it to derive outgoing ACK timestamps
         # (ack_ts = init_ts + 0x01010000, PCAP-verified).
         self._ctpp_init_ts: int = 0
+        self.audio_reoffer = bool(self.config_entry.options.get("audio_reoffer", True))
+        self._last_push_probe_at: float | None = None
+        self._media_recovery_attempts: list[float] = []
         self._keepalive_task: asyncio.Task[None] | None = None
         self._lease_task: asyncio.Task[None] | None = None
         # Serialises answers: a second press while one is in flight waits for it.
@@ -1571,6 +1574,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 return existing
 
             self._video_stopped_by_user = False
+            if by_user:
+                self._media_recovery_attempts = []
             await self._async_stop_video_locked()
 
             # Enforce the hardware settling cooldown so the physical relay is
@@ -1625,11 +1630,12 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 video_quality=self.config_entry.options.get(CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY),
                 protocol_profile=self.config_entry.options.get("protocol_profile", "6741w"),
                 selector_handshake=force_restart or not identify_route,
+                audio_reoffer=getattr(self, "audio_reoffer", True),
                 registration_ack_ts=(self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF if self._ctpp_init_ts else 0,
                 on_ctpp_init=self._remember_ctpp_init,
                 rtsp_server=self._rtsp_server,
-                on_call_end=self._on_video_call_end,
-                on_timeout=self._on_video_call_end,
+                on_call_end=lambda: self._on_video_call_end(session),
+                on_timeout=lambda: self._on_video_call_end(session),
                 on_ring=self._on_ring_during_video,
                 on_media_reestablished=self._on_media_reestablished,
             )
@@ -1706,8 +1712,11 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """Retain the registration timestamp for the listener after video stops."""
         self._ctpp_init_ts = timestamp
 
-    def _on_video_call_end(self) -> None:
-        """Called by VideoCallSession when the device sends CALL_END."""
+    def _on_video_call_end(self, session: VideoCallSession | None = None) -> None:
+        """Called by the current VideoCallSession when the device sends CALL_END."""
+        if session is not None and session is not self._video_session:
+            _LOGGER.debug("Ignoring a stale media completion")
+            return
         if self._video_stopped_by_user:
             # The session ended on its own after a stop was requested: clear
             # it, or it lingers and keeps the VIP listener from coming back.
@@ -1739,6 +1748,14 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             _LOGGER.info("Video session ended with no viewers — not restarting")
             await self.async_stop_video()
             return
+        now = time.monotonic()
+        attempts = getattr(self, "_media_recovery_attempts", [])
+        self._media_recovery_attempts = [at for at in attempts if now - at < 300]
+        if len(self._media_recovery_attempts) >= 3:
+            _LOGGER.warning("Media recovery budget exhausted; ending the failed call")
+            await self.async_stop_video()
+            return
+        self._media_recovery_attempts.append(now)
         try:
             await self.async_start_video()
         except RuntimeError as err:
@@ -1878,8 +1895,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 registration_ack_ts=(self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF if self._ctpp_init_ts else 0,
                 on_ctpp_init=self._remember_ctpp_init,
                 rtsp_server=self._rtsp_server,
-                on_call_end=self._on_video_call_end,
-                on_timeout=self._on_video_call_end,
+                on_call_end=lambda: self._on_video_call_end(session),
+                on_timeout=lambda: self._on_video_call_end(session),
                 on_ring=self._on_ring_during_video,
                 on_release=self._on_inbound_released,
                 on_media_reestablished=self._on_media_reestablished,
@@ -2151,6 +2168,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             if not self._config:
                 return
             try:
+                self._last_push_probe_at = time.monotonic()
+                if self._video_session is not None:
+                    self._video_session._note("push_probe")
                 await asyncio.wait_for(
                     send_push_keepalive(self._client, self._config),
                     timeout=KEEPALIVE_TIMEOUT,

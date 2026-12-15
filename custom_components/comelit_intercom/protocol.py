@@ -35,6 +35,11 @@ class MessageType(IntEnum):
     OPEN_DOOR_CONFIRM = 0x1820
 
 
+def advance_call_sequence(counter: int) -> int:
+    """Advance CTP seq modulo 256 without carrying into the independent ACK."""
+    return (counter & 0xFF00FFFF) | ((((counter >> 16) + 1) & 0xFF) << 16)
+
+
 def encode_header(body_length: int, request_id: int = 0) -> bytes:
     """Encode an 8-byte ICONA Bridge packet header.
 

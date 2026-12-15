@@ -71,7 +71,7 @@ async def test_mt6741w_outbound_keepalive_preserves_call_session_id():
 def test_monitor_outbound_counter_wraps_without_changing_session_bytes():
     session = VideoCallSession(MagicMock(), MagicMock())
     session._call_counter = 0xFFFFBC40
-    assert session._monitor_ack_timestamp(b"\x40\x18" + b"\xff" * 6) == 0x0000BC40
+    assert session._monitor_ack_timestamp(b"\x40\x18" + b"\xff" * 6) == 0xFF00BC40
 
 
 async def test_renewal_notifies_the_owner_to_re_check_the_route():
@@ -1223,8 +1223,8 @@ class TestSendAnswerSequence:
         return session
 
     @pytest.mark.asyncio
-    async def test_sends_exactly_one_message(self):
-        """Exactly one send_binary call — the peer/accept message."""
+    async def test_sends_voice_and_audio_reoffer(self):
+        """Voice-on is followed by an audio media request."""
         session = self._make_session()
         sent: list[bytes] = []
         mock_client = MagicMock()
@@ -1232,7 +1232,7 @@ class TestSendAnswerSequence:
 
         await session._send_answer_sequence(mock_client, MagicMock(), "SB0000061", "SB100001", "SB000006", 0, 0x1234)
 
-        assert len(sent) == 1, f"Expected 1 message, got {len(sent)}"
+        assert len(sent) == 2, f"Expected voice-on and audio re-offer, got {len(sent)}"
 
     @pytest.mark.asyncio
     async def test_message_is_peer_accept_0x0070(self):
@@ -1266,15 +1266,15 @@ class TestSendAnswerSequence:
         assert prefix == 0x1840, f"Expected prefix 0x1840, got 0x{prefix:04X}"
 
     @pytest.mark.asyncio
-    async def test_counter_increments_once(self):
-        """_call_counter must increment by exactly one _CTR_INCR_BYTE4."""
+    async def test_counter_increments_per_audio_setup_message(self):
+        """Voice-on and the re-offer each consume a sequence number."""
         session = self._make_session(initial_counter=0x00500000)
         mock_client = MagicMock()
         mock_client.send_binary = AsyncMock()
 
         await session._send_answer_sequence(mock_client, MagicMock(), "SB0000061", "SB100001", "SB000006", 0, 0x1234)
 
-        assert session._call_counter == 0x00500000 + _CTR_INCR_BYTE4
+        assert session._call_counter == 0x00500000 + 2 * _CTR_INCR_BYTE4
 
     @pytest.mark.asyncio
     async def test_uses_entrance_addr_as_callee(self):
