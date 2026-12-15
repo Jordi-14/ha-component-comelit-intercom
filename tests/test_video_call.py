@@ -2638,3 +2638,41 @@ async def test_cancelled_outbound_start_releases_unpublished_media():
             await session.start()
     receiver.stop.assert_awaited()
     assert session.active is False
+
+
+async def test_cancelled_rtsp_start_releases_its_partially_started_server():
+    config, client, receiver, rtsp = TestStart()._make_mocks()
+    session = TestStart()._make_session(config, client)
+    rtsp.start = AsyncMock(side_effect=asyncio.CancelledError)
+    with (
+        patch("custom_components.comelit_intercom.video_call.RtpReceiver", return_value=receiver),
+        patch("custom_components.comelit_intercom.video_call.LocalRtspServer", return_value=rtsp),
+    ):
+        with pytest.raises(asyncio.CancelledError):
+            await session.start()
+    rtsp.stop.assert_awaited()
+    receiver.stop.assert_awaited()
+
+
+async def test_cancelled_inbound_start_cancels_parallel_channel_opens():
+    from custom_components.comelit_intercom.models import DeviceConfig
+
+    cancelled = asyncio.Event()
+
+    async def channel(name, *args, **kwargs):
+        if name == "RTPC":
+            raise asyncio.CancelledError
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    client = MagicMock(
+        open_channel=AsyncMock(side_effect=channel), send_binary=AsyncMock(), close_media_channel=AsyncMock()
+    )
+    session = VideoCallSession(client, DeviceConfig(apt_address="SB000001", apt_subaddress=1))
+    with pytest.raises(asyncio.CancelledError):
+        await session.start_inbound("SB100001", 0x12345678)
+    assert cancelled.is_set()
+    assert not session.active

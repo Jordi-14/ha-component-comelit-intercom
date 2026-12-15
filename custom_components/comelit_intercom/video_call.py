@@ -515,15 +515,15 @@ class VideoCallSession:
                 media_req_id=0,  # set later after RTPC2 opens
                 udpm_token=udpm_token,
             )
+            self._rtp_receiver = receiver
             if self._rtsp_server and self._external_rtsp:
                 # Reuse coordinator-owned persistent RTSP server
                 self._rtsp_server.reset()
                 rtsp_server = self._rtsp_server
             else:
                 # Standalone mode (tests) — create and own our own server
-                rtsp_server = LocalRtspServer()
+                rtsp_server = self._rtsp_server = LocalRtspServer()
                 await rtsp_server.start()
-                self._rtsp_server = rtsp_server
             receiver.attach_rtsp_queues(
                 rtsp_server.nal_queue,
                 rtsp_server.audio_queue,
@@ -537,7 +537,6 @@ class VideoCallSession:
             # throughout the entire session, not just after video starts.
             await receiver.start_control()
             receiver.start_keepalive()
-            self._rtp_receiver = receiver
 
             # Step 5: Wait for device ACK of call init, then send codec msg
             # CRITICAL: Each side maintains its OWN counter independently.
@@ -1434,6 +1433,7 @@ class VideoCallSession:
         self._outbound_entrance = entrance_addr
         self._registration_ack_ts = renewal_ack_ts
         client = self._client
+        opening: list[asyncio.Task[Channel]] = []
         try:
             apt_addr = self._config.apt_address
             apt_sub = self._config.apt_subaddress
@@ -1470,8 +1470,10 @@ class VideoCallSession:
             codec_ack = encode_call_ack(our_addr, our_base_addr, fresh_ts, codec_param=0x27)
             self._peer_ack = (((ring_ts >> 16) & 0xFF) + 1) & 0xFF
             rtpc1_task = asyncio.create_task(client.open_channel("RTPC", ChannelType.UAUT, trailing_byte=1))
+            opening.append(rtpc1_task)
             await asyncio.sleep(0)
             udpm_task = asyncio.create_task(client.open_channel("UDPM", ChannelType.UAUT, trailing_byte=1))
+            opening.append(udpm_task)
             await asyncio.sleep(0)
             await client.send_binary(ctpp, codec_ack)
 
@@ -1490,6 +1492,7 @@ class VideoCallSession:
                 media_req_id=0,
                 udpm_token=udpm_token,
             )
+            self._rtp_receiver = receiver
             # MT-6741W also sends inbound audio over UDP on RTPC1. Register
             # its ID separately from RTPC2 so those packets are not discarded.
             receiver.set_audio_req_id(rtpc1.server_channel_id)
@@ -1497,9 +1500,8 @@ class VideoCallSession:
                 self._rtsp_server.reset()
                 rtsp_server = self._rtsp_server
             else:
-                rtsp_server = LocalRtspServer()
+                rtsp_server = self._rtsp_server = LocalRtspServer()
                 await rtsp_server.start()
-                self._rtsp_server = rtsp_server
             receiver.attach_rtsp_queues(
                 rtsp_server.nal_queue,
                 rtsp_server.audio_queue,
@@ -1507,7 +1509,6 @@ class VideoCallSession:
             )
             await receiver.start_control()
             receiver.start_keepalive()
-            self._rtp_receiver = receiver
 
             # Step 6: Wait for device response bundle (drain until non-ring response).
             # Device sends 0x18C0/0x0029 retransmits; ACK them with fresh_ts.
@@ -1560,6 +1561,7 @@ class VideoCallSession:
             rtpc2_task = asyncio.create_task(
                 client.open_channel("RTPC2", ChannelType.UAUT, trailing_byte=1, wire_name="RTPC")
             )
+            opening.append(rtpc2_task)
             await asyncio.sleep(0)
 
             # Step 8: Codec ACK retransmit using same counter as ACK2 (PCAP2-verified)
@@ -1631,14 +1633,27 @@ class VideoCallSession:
             return receiver
 
         except asyncio.CancelledError:
+            await self._cancel_channel_opens(opening)
             await self._cleanup()
             raise
         except Exception as e:
+            await self._cancel_channel_opens(opening)
             await self._cleanup()
             raise VideoCallError(
                 translation_domain=DOMAIN,
                 translation_key="video_call_failed",
             ) from e
+
+    @staticmethod
+    async def _cancel_channel_opens(tasks: list[asyncio.Task[Channel]]) -> None:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            done, _ = await asyncio.wait(tasks, timeout=2)
+            for task in done:
+                if not task.cancelled():
+                    task.exception()
 
     async def _handle_inbound_release(
         self, client: IconaBridgeClient, ctpp: Channel, resp: bytes, our_addr: str, entrance_addr: str
