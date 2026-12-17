@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import time
 from typing import TYPE_CHECKING
 
@@ -48,6 +49,17 @@ VIEWER_HANGUP_DELAY = 5.0
 STREAM_IDLE_HANGUP_DELAY = 10.0
 STREAM_CONNECT_GRACE = 20.0
 STREAM_IDLE_POLL = 1.0
+
+# Shared panel mode: the entrance panel serves one flat at a time, so a call
+# started for HomeKit or HLS is released as soon as the last RTSP client
+# leaves, and never runs longer than SHARED_PANEL_MAX_STREAM seconds.
+SHARED_PANEL_IDLE_HANGUP_DELAY = 1.0
+SHARED_PANEL_IDLE_POLL = 0.5
+SHARED_PANEL_MAX_STREAM = 60.0
+
+# The last live frame is kept across restarts so stills (HomeKit tile
+# previews) show a real picture without opening a session.
+LAST_FRAME_SAVE_INTERVAL = 10.0
 
 PARALLEL_UPDATES = 0
 
@@ -175,6 +187,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self._snapshot_task: asyncio.Task[bytes | None] | None = None
         self._hangup_task: asyncio.Task[None] | None = None
         self._stream_hangup_task: asyncio.Task[None] | None = None
+        self._last_frame_saved = 0.0
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:
@@ -232,8 +245,6 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         discovery never calls stream_source(); only real stream consumers
         do.  A call started here is hung up by _hangup_when_stream_idle.
         """
-        if self.coordinator.shared_panel_mode is True and not self._pending_candidates and not self._webrtc_sessions:
-            return None
         if self._matching_session() is not None:
             if getattr(self.coordinator.video_session, "consumer_owned", False) is True:
                 self._owned_session = self.coordinator.video_session
@@ -265,7 +276,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
             except TimeoutError:
                 frame = session.rtp_receiver.latest_frame
             if frame:
-                self._last_image, self._last_image_at = frame, time.monotonic()
+                self._remember_frame(frame)
             return frame or self._last_image or PLACEHOLDER_JPEG
         if self._last_image is not None and time.monotonic() - self._last_image_at < 15:
             return self._last_image
@@ -293,7 +304,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                 async with asyncio.timeout(8.0):
                     frame = await session.rtp_receiver.get_jpeg_frame()
                 if frame:
-                    self._last_image, self._last_image_at = frame, time.monotonic()
+                    self._remember_frame(frame)
         except Exception:
             _LOGGER.debug("Still preview unavailable", exc_info=True)
         finally:
@@ -320,8 +331,28 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                     await self.coordinator.async_stop_video()
         return self._last_image or PLACEHOLDER_JPEG
 
+    def _last_frame_path(self) -> str:
+        unique = (self.unique_id or "intercom").replace("/", "_")
+        return self.hass.config.path(".storage", f"{DOMAIN}.{unique}.last_frame.jpg")
+
+    def _remember_frame(self, frame: bytes, *, force: bool = False) -> None:
+        self._last_image, self._last_image_at = frame, time.monotonic()
+        if not force and time.monotonic() - self._last_frame_saved < LAST_FRAME_SAVE_INTERVAL:
+            return
+        self._last_frame_saved = time.monotonic()
+        self.hass.async_add_executor_job(_write_file, self._last_frame_path(), frame)
+
+    def _save_live_frame(self) -> None:
+        session = self._matching_session()
+        receiver = getattr(session, "rtp_receiver", None)
+        frame = getattr(receiver, "latest_frame", None)
+        if frame:
+            self._remember_frame(frame, force=True)
+
     async def async_added_to_hass(self) -> None:
         """Register for push events when entity is added."""
+        if self._last_image is None:
+            self._last_image = await self.hass.async_add_executor_job(_read_file, self._last_frame_path())
         self._remove_push_cb = self.coordinator.add_push_callback(self._on_push)
         self._remove_stop_video_cb = self.coordinator.add_stop_video_callback(self._async_stop_ha_stream)
         self._remove_state_cb = self.coordinator.add_video_state_change_callback(self._async_video_state_changed)
@@ -580,24 +611,37 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         Without this the call would run to its 120 s timeout.  Calls with
         an unanswered ring are left alone, as in _hangup_after_last_viewer.
         """
+        shared = self.coordinator.shared_panel_mode is True
+        idle_delay = SHARED_PANEL_IDLE_HANGUP_DELAY if shared else STREAM_IDLE_HANGUP_DELAY
+        poll = SHARED_PANEL_IDLE_POLL if shared else STREAM_IDLE_POLL
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + STREAM_CONNECT_GRACE
+        started = loop.time()
+        deadline = started + STREAM_CONNECT_GRACE
         idle_since: float | None = None
+        capped = False
         owned = self.coordinator.video_session
         while owned is not None and self.coordinator.video_session is owned:
             server = self.coordinator.rtsp_server
             now = loop.time()
+            if shared and now - started >= SHARED_PANEL_MAX_STREAM:
+                capped = True
+                break
             if server is not None and server.client_count > 0:
                 deadline = 0.0
                 idle_since = None
             elif now >= deadline:
                 idle_since = idle_since if idle_since is not None else now
-                if now - idle_since >= STREAM_IDLE_HANGUP_DELAY:
+                if now - idle_since >= idle_delay:
                     break
-            await asyncio.sleep(STREAM_IDLE_POLL)
+            await asyncio.sleep(poll)
         else:
             return
-        if self._webrtc_sessions or self._pending_candidates or self.coordinator.inbound_ring_pending:
+        self._save_live_frame()
+        if self.coordinator.inbound_ring_pending:
+            return
+        if capped:
+            _LOGGER.info("Shared panel mode: releasing intercom after %.0f s of live video", SHARED_PANEL_MAX_STREAM)
+        elif self._webrtc_sessions or self._pending_candidates:
             return
         _LOGGER.debug("No RTSP clients left — ending intercom call started for stream consumer")
         self.coordinator.request_video_stop(by_user=False)
@@ -608,5 +652,26 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         if event.event_type == "ring" and (
             self._entrance_address is None or event.apt_address == self._entrance_address
         ):
-            self._ring_still_until = time.monotonic() + 120.0
-            self._last_image_at = 0.0
+            if self.coordinator.shared_panel_mode is not True:
+                # The panel refuses a second flat's video while it rings, so
+                # shared panel mode keeps serving the cached frame instead.
+                self._ring_still_until = time.monotonic() + 120.0
+                self._last_image_at = 0.0
+
+
+def _read_file(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as file:
+            return file.read() or None
+    except OSError:
+        return None
+
+
+def _write_file(path: str, data: bytes) -> None:
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "wb") as file:
+            file.write(data)
+        os.replace(tmp, path)
+    except OSError:
+        _LOGGER.debug("Could not save last intercom frame", exc_info=True)
