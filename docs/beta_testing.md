@@ -23,7 +23,7 @@ once its dashboard/automations refer to the current entities.
 | Native entrance cameras | Created for distinct discovered ViP addresses. Another target reports busy until the active call is stopped. These differ from physical selector slots behind one address. |
 | Automatic still previews / interval | Visible-card preview policy. A positive interval requests short video-only stills; zero displays live video. Disabled/hidden cards and hidden tabs stop scheduled work. |
 | Video on ring | Chooses whether a real native ring automatically starts passive video. Other receivers keep ringing until Answer. |
-| Shared panel mode | Suppresses unattended calls and automatic ring video. Idle image polling uses cache outside its post-ring window; HA's owned WebRTC view remains available. |
+| Shared panel mode | Suppresses unattended calls and automatic ring video. Idle image polling uses the last saved live frame, and a ring does not open a still session. HA's owned WebRTC view and HomeKit/HLS live view remain available; a stream consumer's call is released about 1 s after its last client leaves and is capped at 60 s. |
 | Protocol profile | Actual hardware format: 6741W or 6701W. The standard 6741W manual flow sends no selector ZERO. |
 | Quality / microphone gain | Requested resolution and phone-to-entrance amplification. `native` uses the panel's captured manual/ring sizes; high requests 1024x608. Actual received dimensions are reported separately. |
 | Shared selector topology / labels / subaddress | Configure only when that hardware exists. References identify the actual camera; a remembered label alone cannot authorize an automatic opening. |
