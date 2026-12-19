@@ -57,7 +57,8 @@ async def test_uncertain_delivery_is_not_repeated():
     with patch(
         "custom_components.comelit_intercom.coordinator.execute_control", new=AsyncMock(return_value=result)
     ) as run:
-        await owner.async_open_door(door())
+        with pytest.raises(DoorOpenError, match="uncertain"):
+            await owner.async_open_door(door())
     assert run.await_count == 1
     assert owner.last_control_result.status is ControlStatus.UNCERTAIN
 

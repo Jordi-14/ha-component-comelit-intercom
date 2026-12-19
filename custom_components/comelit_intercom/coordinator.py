@@ -182,6 +182,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
     # union-attr suppressions at the use sites.
     config_entry: ComelitLocalConfigEntry
     _video_reopen_after = 0.0
+    _pending_ring_ts: int | None = None
     shared_panel_mode = False
     ring_video = True
     _shutting_down = False
@@ -1412,6 +1413,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             self._report_control(result)
             if result.status == ControlStatus.REFUSED:
                 raise DoorOpenError(f"Panel refused the control (cause {result.cause})")
+            if result.status == ControlStatus.UNCERTAIN:
+                raise DoorOpenError("Door command delivery is uncertain; it was not retried. Check the physical door")
 
     async def async_start_video(  # noqa: C901
         self,
@@ -1614,7 +1617,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
     async def async_ensure_video(self, entrance_address: str | None = None, enable_audio: bool = True) -> bool:
         """Reuse a matching call; a real pending ring takes priority over self-view."""
         pending = self._pending_inbound_ring
-        ring_ts = getattr(self, "_pending_ring_ts", None)
+        ring_ts = self._pending_ring_ts
         if (
             pending is not None
             and ring_ts is not None
@@ -1972,9 +1975,10 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         async with self._video_start_lock:
             pass
         pending = self._pending_inbound_ring
+        ring_ts = self._pending_ring_ts
         if self._video_session is None or (pending is not None and not self._video_session._inbound):
-            if pending is not None and getattr(self, "_pending_ring_ts", None) is not None:
-                await self.async_start_inbound_video(pending, self._pending_ring_ts)
+            if pending is not None and ring_ts is not None:
+                await self.async_start_inbound_video(pending, ring_ts)
             else:
                 await self.async_start_video(by_user=True)
                 return True
