@@ -1780,7 +1780,10 @@ class TestOutcomeMissedCall:
         coord = _make_coordinator()
         events = []
         coord._push_callbacks[events.append] = None
-        mock_session = MagicMock()
+        mock_session = MagicMock(
+            ring_identity=("SB100001", 42), answered=False, outcome_noticed=False, release_cause=None
+        )
+        coord._pending_ring_ts = 42
         mock_session.stop = AsyncMock()
         coord._video_session = mock_session
         return coord, events
@@ -1811,6 +1814,7 @@ class TestOutcomeMissedCall:
     async def test_outbound_session_end_no_missed_call(self):
         """User-initiated video (no pending ring) never fires missed_call."""
         coord, events = self._coord_with_events()
+        coord._video_session.ring_identity = None
 
         await coord.async_stop_video()
 
@@ -2222,7 +2226,7 @@ def test_stale_inbound_release_cannot_stop_newer_call():
     coord = _make_coordinator()
     coord._video_session = MagicMock()
     coord.request_video_stop = MagicMock()
-    coord._on_inbound_released(10, MagicMock())
+    coord._on_device_released(10, MagicMock())
     coord.request_video_stop.assert_not_called()
 
 
@@ -2499,3 +2503,55 @@ async def test_answered_native_call_sets_the_manual_reopening_interval():
     with patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=100):
         await coord.async_stop_video()
     assert coord._video_reopen_after == 120
+
+
+async def test_ring_adoption_after_failed_dial_cannot_override_a_newer_explicit_stop():
+    coord = _make_coordinator(with_client=True)
+
+    async def cancel(**kwargs):
+        coord._pending_inbound_ring = "SB100001"
+        coord._pending_ring_ts = 42
+        coord.request_video_stop()
+        raise RuntimeError("cancelled")
+
+    coord.async_start_video = AsyncMock(side_effect=cancel)
+    coord.async_start_inbound_video = AsyncMock()
+    with pytest.raises(RuntimeError, match="cancelled"):
+        await coord.async_ensure_video()
+    coord.async_start_inbound_video.assert_not_awaited()
+
+
+async def test_old_call_cleanup_preserves_a_new_native_invitation():
+    coord = _make_coordinator()
+    events = []
+    coord._push_callbacks = {events.append: None}
+    old = MagicMock(
+        ring_identity=("SB100001", 1),
+        answered=True,
+        outcome_noticed=False,
+        release_cause=0,
+        manual_audio_used=False,
+        stop=AsyncMock(),
+    )
+    coord._video_session = old
+    coord._pending_inbound_ring = "SB100001"
+    coord._pending_ring_ts = 2
+    coord._last_ring_mono = 100
+    coord._inbound_answered = False
+    await coord._async_stop_video_locked(reason="device released")
+    assert coord._pending_inbound_ring == "SB100001"
+    assert coord._pending_ring_ts == 2
+    assert coord._last_ring_mono == 100
+    assert events == []
+
+
+def test_a_native_call_answered_elsewhere_is_not_missed_and_notices_once():
+    coord = _make_coordinator()
+    events = []
+    coord._push_callbacks = {events.append: None}
+    call = MagicMock(ring_identity=("SB100001", 42), answered=False, outcome_noticed=False, release_cause=10)
+    coord._pending_inbound_ring = "SB100001"
+    coord._pending_ring_ts = 42
+    assert not coord._retire_call_outcome(call)
+    assert not coord._retire_call_outcome(call)
+    assert events == [] and coord._pending_inbound_ring is None

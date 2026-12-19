@@ -120,3 +120,9 @@ test('an accepted call that never receives source audio also exposes the failure
  s.hass.callWS=async()=>({response:{session_active:true,connected:true,video_age:0.1,audio_age:null,audio_packets:0,microphone_frames:100}});
  await s.card._pollHealth();assert.equal(s.track.enabled,false);assert.match(s.card._status,/Entrance audio stalled/);
 });
+
+test('a new ring in the same HA update as old-call idle retains its Answer state',async()=>{
+ const s=setup();await s.card._answer();s.hass.states['camera.intercom'].state='streaming';s.card.hass=s.hass;
+ s.hass.states['camera.intercom'].state='idle';s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};
+ s.card.hass=s.hass;assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');assert.equal(s.track.stopped,true);
+});

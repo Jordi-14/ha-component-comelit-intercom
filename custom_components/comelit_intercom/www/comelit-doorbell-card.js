@@ -43,12 +43,12 @@ class ComelitDoorbellCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    this._checkDoorbellState();
     const camera = hass.states?.[this._config?.camera_entity];
     if (camera?.state === "streaming" && this._participating()) this._observedActive = true;
     else if (camera?.state === "idle" && this._observedActive) {
       this._finishLocal("Session ended", "ended");
     }
+    this._checkDoorbellState();
     this._updateView();
   }
 

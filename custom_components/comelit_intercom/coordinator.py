@@ -182,6 +182,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
     # union-attr suppressions at the use sites.
     config_entry: ComelitLocalConfigEntry
     _video_reopen_after = 0.0
+    _user_stop_generation = 0
     _pending_ring_ts: int | None = None
     _starting_video_session: VideoCallSession | None = None
     _video_wait_interrupt: asyncio.Event | None = None
@@ -1589,7 +1590,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 rtsp_server=self._rtsp_server,
                 on_call_end=lambda: self._on_video_call_end(session),
                 on_timeout=lambda: self._on_video_call_end(session),
-                on_release=lambda cause: self._on_inbound_released(cause, session),
+                on_release=lambda cause: self._on_device_released(cause, session),
                 on_ring=self._on_ring_during_video,
                 on_media_reestablished=self._on_media_reestablished,
             )
@@ -1644,6 +1645,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
     async def async_ensure_video(self, entrance_address: str | None = None, enable_audio: bool = True) -> bool:
         """Reuse a matching call; a real pending ring takes priority over self-view."""
+        user_stop_generation = self._user_stop_generation
         pending = self._pending_inbound_ring
         ring_ts = self._pending_ring_ts
         if (
@@ -1684,7 +1686,12 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         except Exception:
             pending = self._pending_inbound_ring
             ring_ts = self._pending_ring_ts
-            if pending is not None and ring_ts is not None and entrance_address in (None, pending):
+            if (
+                self._user_stop_generation == user_stop_generation
+                and pending is not None
+                and ring_ts is not None
+                and entrance_address in (None, pending)
+            ):
                 await self.async_start_inbound_video(pending, ring_ts)
                 if self._video_session is not None and self._video_session.active:
                     return False
@@ -1917,9 +1924,10 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 on_call_end=lambda: self._on_video_call_end(session),
                 on_timeout=lambda: self._on_video_call_end(session),
                 on_ring=self._on_ring_during_video,
-                on_release=lambda cause: self._on_inbound_released(cause, session),
+                on_release=lambda cause: self._on_device_released(cause, session),
                 on_media_reestablished=self._on_media_reestablished,
             )
+            session.ring_identity = (entrance_addr, ring_ts)
             self._starting_inbound_session = session
             try:
                 renewal_ack_ts = (self._ctpp_init_ts + _CTR_INCR_BOTH) & 0xFFFFFFFF
@@ -1933,16 +1941,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 raise
             except Exception:
                 _LOGGER.warning("Inbound call answer failed", exc_info=True)
-                # This path fires its own missed_call — clear the ring
-                # recency so a later device idle frame doesn't double-fire.
-                self._last_ring_mono = None
-                self._on_push_event(
-                    PushEvent(
-                        event_type="missed_call",
-                        apt_address=entrance_addr,
-                        timestamp=time.time(),
-                    )
-                )
+                self._retire_call_outcome(session)
                 await self._ensure_vip_listener()
                 return
 
@@ -1957,6 +1956,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 self._rtsp_server.mark_ready()
             await self._notify_video_state_change()
             self._pending_inbound_ring = entrance_addr
+            self._pending_ring_ts = ring_ts
             if session.rtp_receiver is not None:
                 self.config_entry.async_create_background_task(
                     self.hass, self._capture_ring_snapshot(session, entrance_addr), "comelit-ring-snapshot"
@@ -2035,23 +2035,20 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 self._pending_inbound_ring = None
             return bool(accepted)
 
-    def _on_inbound_released(self, cause: int, session: VideoCallSession | None = None) -> None:
+    def _on_device_released(self, cause: int, session: VideoCallSession) -> None:
         """The device explicitly ended this incoming or manual call.
 
         Cause 10 means another receiver (wall monitor, phone, Homebridge)
         answered: that is not a missed call.
         """
         if (
-            session is not None
-            and session is not self._video_session
+            session is not self._video_session
             and session is not getattr(self, "_starting_inbound_session", None)
             and session is not self._starting_video_session
         ):
             return
-        if cause == 10 and not self._inbound_answered:
+        if cause == 10 and session.ring_identity is not None:
             _LOGGER.info("Ring answered by another receiver")
-            self._pending_inbound_ring = None
-            self._last_ring_mono = None
         self.request_video_stop(by_user=False)
         self.config_entry.async_create_background_task(
             self.hass, self._stop_after_release(session), "comelit-inbound-released"
@@ -2132,6 +2129,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
     def request_video_stop(self, *, by_user: bool = True) -> None:
         """Suppress stale media work; explicit Stop also disarms visitor access."""
+        if by_user:
+            self._user_stop_generation += 1
         if access := getattr(self, "visitor_access", None):
             if by_user:
                 access.cancel()
@@ -2313,6 +2312,27 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         except Exception:
             _LOGGER.warning("Failed to restart VIP listener", exc_info=True)
 
+    def _retire_call_outcome(self, session: VideoCallSession) -> bool:
+        """Decide one call's outcome without discarding a newer invitation."""
+        pending_key = (
+            (self._pending_inbound_ring, self._pending_ring_ts) if self._pending_inbound_ring is not None else None
+        )
+        preserve_pending = pending_key is not None and pending_key != session.ring_identity
+        answered = session.answered is True or (not preserve_pending and self._inbound_answered)
+        if session.outcome_noticed is True:
+            return answered
+        session.outcome_noticed = True
+        if not preserve_pending:
+            self._pending_inbound_ring = None
+            self._pending_ring_ts = None
+            self._inbound_answered = False
+            self._last_ring_mono = None
+        identity = session.ring_identity
+        if isinstance(identity, tuple) and len(identity) == 2 and not answered and session.release_cause != 10:
+            _LOGGER.info("Missed call: native session ended unanswered (caller=%s)", identity[0])
+            self._on_push_event(PushEvent(event_type="missed_call", apt_address=identity[0], timestamp=time.time()))
+        return answered
+
     async def async_stop_video(self) -> None:
         """Serialize teardown with startup and listener repair for HA's identity."""
         async with self._video_start_lock:
@@ -2345,27 +2365,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         if self._rtsp_server:
             self._rtsp_server.mark_not_ready()
 
-        # Outcome-based missed call: a passive inbound session is ending and
-        # the Answer button was never pressed — the call was missed. Fires
-        # here because every session teardown path (timeout, auto-restart,
-        # user stop, replacement by a new ring) funnels through this method.
-        pending = self._pending_inbound_ring
-        self._pending_inbound_ring = None
-        was_answered = self._inbound_answered
-        self._inbound_answered = False
-        # This call's outcome is now decided. A late registration-idle frame
-        # must neither reclassify an answered call nor duplicate a missed one.
-        if was_answered or pending is not None:
-            self._last_ring_mono = None
-        if pending is not None and not was_answered:
-            _LOGGER.info("Missed call: passive session ended unanswered (caller=%s)", pending)
-            self._on_push_event(
-                PushEvent(
-                    event_type="missed_call",
-                    apt_address=pending,
-                    timestamp=time.time(),
-                )
-            )
+        was_answered = self._retire_call_outcome(session)
 
         # Tear HA's Stream worker down gracefully FIRST, before any
         # forced RTSP client disconnect.  Stream.stop() joins the

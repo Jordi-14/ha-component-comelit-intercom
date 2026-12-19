@@ -96,6 +96,10 @@ class VideoCallSession:
     _peer_ack: int | None = None
     _on_release: Callable[[int], None] | None = None
     _release_noticed = False
+    ring_identity: tuple[str, int] | None = None
+    release_cause: int | None = None
+    outcome_noticed = False
+    _answer_accepted = False
 
     # Channel names opened by start() — cleaned up on stop without
     # disconnecting the shared client.
@@ -150,6 +154,10 @@ class VideoCallSession:
         # (10 = answered by another receiver, 0 = caller left / timed out).
         self._on_release = on_release
         self._release_noticed = False
+        self.ring_identity = None
+        self.release_cause = None
+        self.outcome_noticed = False
+        self._answer_accepted = False
         self._config = config
         self._audio_requested = enable_audio
         self._entrance_address = entrance_address
@@ -200,6 +208,11 @@ class VideoCallSession:
     def active(self) -> bool:
         """Return True if the video session is currently active."""
         return self._active
+
+    @property
+    def answered(self) -> bool:
+        """Whether this native call accepted an answer, independently of a later ring."""
+        return self._answer_accepted or (self._inbound and bool(self._device_rtpc_req_id))
 
     @property
     def manual_audio_used(self) -> bool:
@@ -1441,6 +1454,7 @@ class VideoCallSession:
         Other phones remain ringing. Call answer_inbound() to actually answer.
         """
         self._inbound = True
+        self.ring_identity = (entrance_addr, ring_ts)
         self._outbound_entrance = entrance_addr
         self._registration_ack_ts = renewal_ack_ts
         client = self._client
@@ -1684,6 +1698,7 @@ class VideoCallSession:
         ack_ts = fin_word(peer_word) if empty_fin else ack_word(peer_word)
         first = not self._release_noticed
         self._release_noticed = True
+        self.release_cause = cause
         self._active = False
         try:
             await client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance_addr, ack_ts))
@@ -1781,6 +1796,7 @@ class VideoCallSession:
         finally:
             await self._release_answer_handoff(ctpp, our_addr, our_base)
 
+        self._answer_accepted = bool(accepted)
         if not accepted:
             _LOGGER.warning("answer_inbound: the device did not acknowledge the answer")
         if not wait_audio:
