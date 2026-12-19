@@ -747,7 +747,7 @@ class TestInlineReestablish:
         mock_client.read_response = mock_read_response
         mock_client.send_binary = AsyncMock(side_effect=lambda ch, data: sent_data.append(data))
         mock_client.close_media_channel = AsyncMock()
-        mock_client.open_channel = AsyncMock(return_value=MagicMock(server_channel_id=rtpc1_server_id))
+        mock_client.open_channel = AsyncMock(return_value=MagicMock(server_channel_id=0xBEEF))
 
         # register_placeholder_channel must return a channel with an open_event
         placeholder = MagicMock()
@@ -785,6 +785,8 @@ class TestInlineReestablish:
             and struct.unpack_from(">H", d, 6)[0] == ACTION_RTPC_LINK
         ]
         assert rtpc_link_messages, "No RTPC_LINK message (0x1840/0x000A) was sent"
+        assert all(struct.unpack_from("<H", packet, 16)[0] == 0xBEEF for packet in rtpc_link_messages)
+        assert session._rtpc1_server_id == 0xBEEF
 
         # VIDEO_CONFIG: prefix 0x1840 (encode_video_config)
         # Verify it matches what encode_video_config would produce (not _resp).
