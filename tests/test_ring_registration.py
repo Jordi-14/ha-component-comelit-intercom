@@ -411,20 +411,22 @@ class TestListenerRepair:
         coord = _coordinator()
         order: list[str] = []
 
-        async def _stop():
+        async def _stop(**kwargs):
+            assert coord._video_start_lock.locked()
+            assert kwargs["reason"] == "device released"
             order.append("stop")
 
         async def _ensure():
+            assert coord._video_start_lock.locked()
             order.append("ensure")
 
         await coord._video_start_lock.acquire()
-        with (
-            patch.object(coord, "async_stop_video", side_effect=_stop),
-            patch.object(coord, "_ensure_vip_listener", side_effect=_ensure),
-        ):
+        with patch.object(coord, "_ensure_vip_listener", side_effect=_ensure):
             task = asyncio.get_running_loop().create_task(coord._stop_after_release())
             await asyncio.sleep(0)
             assert order == []  # still waiting for the ring's start to finish
+            # Startup publishes a session before it releases the lifecycle lock.
+            coord._video_session = MagicMock(manual_audio_used=False, stop=AsyncMock(side_effect=_stop))
             coord._video_start_lock.release()
             await task
         assert order == ["stop", "ensure"]
