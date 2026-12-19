@@ -15,6 +15,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: comelit-release-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   hacs-zip:
     name: HACS ZIP
@@ -51,4 +55,13 @@ jobs:
       - name: Upload release asset
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG_NAME" comelit_intercom.zip --clobber
+        run: |
+          mkdir -p "$RUNNER_TEMP/existing-comelit"
+          if gh release download "$TAG_NAME" --pattern comelit_intercom.zip --dir "$RUNNER_TEMP/existing-comelit" >/dev/null 2>&1; then
+            # ZIP timestamps differ between checkouts; compare member contents.
+            if python -c 'import sys, zipfile; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(sys.argv[2]); same=set(a.namelist())==set(b.namelist()) and all(a.read(n)==b.read(n) for n in a.namelist()); a.close(); b.close(); sys.exit(0 if same else 1)' "$RUNNER_TEMP/existing-comelit/comelit_intercom.zip" comelit_intercom.zip; then
+              echo "Published HACS ZIP already matches this tag"
+              exit 0
+            fi
+          fi
+          gh release upload "$TAG_NAME" comelit_intercom.zip --clobber
