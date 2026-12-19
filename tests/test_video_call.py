@@ -799,6 +799,7 @@ class TestInlineReestablish:
             and struct.unpack_from(">H", d, 6)[0] == 0x001A
         ]
         assert video_config_messages, "No VIDEO_CONFIG message (0x1840) was sent during renewal"
+        assert struct.unpack_from("<H", video_config_messages[0], 16)[0] == 0xBEEF
         assert [c[0] for c in session._rtsp_server.method_calls] == ["mark_not_ready", "reset", "mark_ready"]
         session._on_ctpp_init.assert_called_once_with(fixed_ts)
         width, height, fps = (1024, 608, 25) if quality == "high" else (800, 480, 16)
@@ -2702,14 +2703,14 @@ async def test_device_release_marks_call_inactive_before_callback_and_skips_seco
     session._cleanup.assert_awaited_once()
 
 
-async def test_audio_renewal_uses_new_receive_handle_without_replacing_video():
+async def test_renewal_replaces_receive_handles_without_replacing_receiver():
     from custom_components.comelit_intercom.channels import Channel, ChannelType
 
     client = MagicMock()
     fresh_audio = Channel("RTPC", ChannelType.UAUT, 2, server_channel_id=0x4567, is_open=True)
-    video = Channel("RTPC2", ChannelType.UAUT, 3, server_channel_id=0x1234, is_open=True)
+    video = Channel("RTPC2", ChannelType.UAUT, 3, server_channel_id=0x5678, is_open=True)
     client.close_media_channel = AsyncMock()
-    client.open_channel = AsyncMock(return_value=fresh_audio)
+    client.open_channel = AsyncMock(side_effect=[fresh_audio, video])
     client.get_channel.return_value = video
     receiver = MagicMock()
     session = VideoCallSession(client, MagicMock())
@@ -2718,13 +2719,25 @@ async def test_audio_renewal_uses_new_receive_handle_without_replacing_video():
     session._tcp_task = old_reader
     router = AsyncMock()
     with patch.object(VideoCallSession, "_tcp_inbound_media_router", router):
-        result = await session._renew_audio_receive_channel(client)
+        result = await session._renew_receive_channels(client)
         await asyncio.sleep(0)
-        assert result is fresh_audio
+        assert result == (fresh_audio, video)
         assert old_reader.cancelled()
         receiver.set_audio_req_id.assert_called_once_with(0x4567)
-        client.close_media_channel.assert_awaited_once_with("RTPC")
-        client.open_channel.assert_awaited_once_with("RTPC", ChannelType.UAUT, trailing_byte=1)
+        assert [call.args[0] for call in client.close_media_channel.await_args_list] == ["RTPC", "RTPC2"]
+        assert [call.args[0] for call in client.open_channel.await_args_list] == ["RTPC", "RTPC2"]
         router.assert_awaited_once_with(client, fresh_audio, video, receiver)
-        receiver.set_media_req_id.assert_not_called()
+        receiver.set_media_req_id.assert_called_once_with(0x5678)
         await session._tcp_task
+
+
+async def test_renewed_udp_association_uses_fresh_device_handle_and_token():
+    client = MagicMock()
+    client.close_media_channel = AsyncMock()
+    reply = bytes(16) + struct.pack("<H", 0xCAFE)
+    client.open_channel = AsyncMock(return_value=MagicMock(server_channel_id=0x4567, open_response_body=reply))
+    session = VideoCallSession(client, MagicMock())
+    session._rtp_receiver = MagicMock(renew_control=AsyncMock())
+    await session._renew_udp_association(client)
+    client.close_media_channel.assert_awaited_once_with("UDPM")
+    session._rtp_receiver.renew_control.assert_awaited_once_with(0x4567, 0xCAFE)

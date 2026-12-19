@@ -1426,3 +1426,24 @@ class TestAudioSendLoopTcpTransport:
             side_effect=asyncio.CancelledError,
         ):
             await receiver._audio_send_loop(0x1234)
+
+
+async def test_udp_renewal_retires_old_socket_and_sender_before_rediscovery():
+    receiver = RtpReceiver("127.0.0.1", control_req_id=1, media_req_id=0x1234, udpm_token=2)
+    receiver._running = True
+    transport = receiver._transport = MagicMock()
+    keepalive = receiver._keepalive_task = asyncio.create_task(asyncio.sleep(100))
+    sender = receiver._audio_sender_task = asyncio.create_task(asyncio.sleep(100))
+    with (
+        patch.object(receiver, "start_control", new=AsyncMock()) as discover,
+        patch.object(receiver, "start_keepalive") as restart,
+    ):
+        await receiver.renew_control(0x4567, 0xCAFE)
+    assert keepalive.cancelled() and sender.cancelled()
+    transport.close.assert_called_once()
+    assert receiver._control_req_id == 0x4567
+    assert receiver._udpm_token == 0xCAFE
+    assert receiver._control_seq == 0
+    assert receiver._media_req_id == 0x1234
+    discover.assert_awaited_once()
+    restart.assert_called_once()

@@ -68,7 +68,7 @@ async def test_renewal_reoffers_audio_after_voice():
     client = MagicMock(send_binary=AsyncMock(), read_response=AsyncMock(return_value=b""))
     client.register_placeholder_channel.return_value = SimpleNamespace(open_event=event, server_channel_id=0x5555)
     client.close_media_channel = AsyncMock()
-    client.open_channel = AsyncMock(return_value=SimpleNamespace(server_channel_id=0x3333))
+    client.open_channel = AsyncMock(return_value=SimpleNamespace(server_channel_id=0x3333, open_response_body=b""))
     session = VideoCallSession(client, DeviceConfig(apt_address="SB000001", apt_subaddress=1))
     with (
         patch("custom_components.comelit_intercom.video_call.ctpp_init_sequence", new=AsyncMock()),

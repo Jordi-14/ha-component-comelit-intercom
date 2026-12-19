@@ -256,6 +256,25 @@ class RtpReceiver:
         )
         return actual_port
 
+    async def renew_control(self, control_req_id: int, udpm_token: int) -> None:
+        """Discover a fresh socket for a renewed call's UDP association."""
+        if self._transport is None or not self._running:
+            raise RuntimeError("Cannot renew a stopped UDP receiver")
+        for name in ("_keepalive_task", "_audio_sender_task"):
+            task = getattr(self, name)
+            setattr(self, name, None)
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        transport, self._transport = self._transport, None
+        transport.close()
+        self._control_req_id = control_req_id
+        self._udpm_token = udpm_token
+        self._control_seq = 0
+        await self.start_control()
+        self.start_keepalive()
+
     def start_keepalive(self) -> None:
         """Start the continuous keepalive loop (call after video config sent)."""
         self._keepalive_task = asyncio.create_task(self._keepalive_loop())

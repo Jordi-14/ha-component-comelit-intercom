@@ -1194,15 +1194,14 @@ class VideoCallSession:
     ) -> int:
         """Perform inline re-establishment after CALL_END, returning updated counter.
 
-        Full media session restart on the same TCP/CTPP connection — verified
-        working in commit efc75d91 on the dedicated-connection architecture and
-        confirmed to work identically on the shared-connection architecture.
+        Rebuild the lease-bound media transport on the same TCP/CTPP
+        connection, preserving the receiver and HA's connected RTSP clients.
 
         Sequence (from working reference implementation):
         1. ACK CALL_END with transform(device_ts) — PCAP-verified format
         2. CTPP init + ACK pair (resets device-side session state)
-        3. New call_init + codec exchange (preserve video; renew audio RTPC)
-        4. Fresh audio RTPC + RTPC_LINK + VIDEO_CONFIG
+        3. New call_init, fresh UDP association/socket and codec exchange
+        4. Fresh audio/video RTPC handles + RTPC_LINK + VIDEO_CONFIG
         5. Wait for device RTPC, ACK its link
         6. Extended initial peer/accept — enable audio on the new call
         7. Replace the microphone sender and drain stale RTSP queues
@@ -1242,6 +1241,9 @@ class VideoCallSession:
         call_ts = (init_ts + 1) & 0xFFFFFFFF
         call_counter = call_ts
         await client.send_binary(ctpp, encode_call_init(our_addr, entrance_addr, call_ts))
+        # UDPM belongs to this call's media lease. Discover a fresh
+        # socket with its new token before linking the receive channels.
+        await self._renew_udp_association(client)
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
                 await self._read_call_response(client, ctpp, our_addr, entrance_addr, call_counter)
@@ -1249,14 +1251,14 @@ class VideoCallSession:
         await client.send_binary(ctpp, encode_call_ack(our_addr, entrance_addr, call_counter))
         call_counter = await self._run_codec_exchange(client, ctpp, our_addr, entrance_addr, call_counter)
 
-        # The panel retires its audio lease at CALL_END. A fresh call needs
-        # a fresh receive channel, even while the old channel remains locally
-        # open. Reusing its handle renewed video but lost source audio on the
-        # 6741W after the first lease (2026-12-19 capture).
-        audio = await self._renew_audio_receive_channel(client)
+        # CALL_END retires the media lease. Rebuild the UDP association and
+        # both receive channels as on initial setup; the old handles remaining
+        # locally open does not establish a valid lease for the new call.
+        audio, video = await self._renew_receive_channels(client)
         rtpc1_server_id = self._rtpc1_server_id = audio.server_channel_id
+        media_req_id = video.server_channel_id
 
-        # 5. RTPC_LINK + VIDEO_CONFIG (preserve the watched video channel)
+        # 5. RTPC_LINK + VIDEO_CONFIG on this call's fresh receive channels
         await client.send_binary(
             ctpp,
             encode_rtpc_link(our_addr, entrance_addr, rtpc1_server_id, call_counter),
@@ -1294,23 +1296,35 @@ class VideoCallSession:
         _LOGGER.debug("Re-establish: done, counter=0x%08X", call_counter)
         return call_counter
 
-    async def _renew_audio_receive_channel(self, client: IconaBridgeClient) -> Channel:
-        """Retire the old audio lease and route both transports to its replacement."""
-        await client.close_media_channel("RTPC")
+    async def _renew_udp_association(self, client: IconaBridgeClient) -> None:
+        """Bind the renewed call to a fresh device UDP association."""
+        await client.close_media_channel("UDPM")
+        udpm = await client.open_channel("UDPM", ChannelType.UAUT, trailing_byte=1)
+        token = struct.unpack_from("<H", udpm.open_response_body, 16)[0] if len(udpm.open_response_body) >= 18 else 0
+        if self._rtp_receiver is not None:
+            await self._rtp_receiver.renew_control(udpm.server_channel_id, token)
+        self._note("udp_association_renewed", control_handle=udpm.server_channel_id)
+
+    async def _renew_receive_channels(self, client: IconaBridgeClient) -> tuple[Channel, Channel]:
+        """Replace leased media handles while keeping the receiver and RTSP output."""
+        task, self._tcp_task = self._tcp_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        for name in ("RTPC", "RTPC2"):
+            await client.close_media_channel(name)
         audio = await client.open_channel("RTPC", ChannelType.UAUT, trailing_byte=1)
+        video = await client.open_channel("RTPC2", ChannelType.UAUT, trailing_byte=1, wire_name="RTPC")
         receiver = self._rtp_receiver
         if receiver is not None:
             receiver.set_audio_req_id(audio.server_channel_id)
-            task, self._tcp_task = self._tcp_task, None
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
-            video = client.get_channel("RTPC2")
-            if video is not None:
-                self._tcp_task = asyncio.create_task(self._tcp_inbound_media_router(client, audio, video, receiver))
-        self._note("audio_channel_renewed", audio_handle=audio.server_channel_id)
-        return audio
+            receiver.set_media_req_id(video.server_channel_id)
+            self._tcp_task = asyncio.create_task(self._tcp_inbound_media_router(client, audio, video, receiver))
+        self._note(
+            "receive_channels_renewed", audio_handle=audio.server_channel_id, video_handle=video.server_channel_id
+        )
+        return audio, video
 
     async def _send_initial_acceptance(self, ctpp: Channel, our_addr: str, entrance: str, counter: int) -> int:
         """Keep the selector/6701W ZERO out of the 6741W manual-audio flow."""

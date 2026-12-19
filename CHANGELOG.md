@@ -2,6 +2,8 @@
 
 ## 2.0.0b11
 
+- Rebuild the call-scoped UDP association, socket and both receive handles before re-linking media; renewing only the audio handle did not restore source audio in the b10 hardware check.
+
 - Retire the decided call outcome before restoring registration: a late idle frame cannot mark an answered short call as missed or duplicate a missed-call event.
 - Serialize release uploads and retain an identical existing ZIP to avoid tag/release upload races.
 
