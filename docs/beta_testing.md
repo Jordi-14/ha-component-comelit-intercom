@@ -95,16 +95,24 @@ without opening a door or making another call.
 4. Check hidden/removed cards and hidden tabs. Late still/live-helper results
    must not reactivate media. Ordinary HA state updates must not discard a valid
    capture already in flight.
-5. Measure **source** audio packet freshness beyond 90/180 seconds. RTSP/WebRTC
-   may keep delivering silence after the entrance source stops; an audio track
-   or decoder frame count alone does not establish source continuity.
+5. Measure **source** audio freshness while a call is active. A matched device
+   RELEASE ends incoming and manual calls, clears microphone capture and restores
+   the ring listener. RTSP/WebRTC can deliver generated silence after source
+   audio stops; a connected player alone does not establish source continuity.
 
 The tested 6741W audio reopening interval is 20 seconds after a manual audio
-call. Stopping and starting a fresh call can restore initial audio. Registration,
-acknowledgments and audio re-offer use the standard implementation; there are no
-comparison switches. The 90-second issue remains under investigation: one
-silent bidirectional test sustained source audio beyond 185 seconds, while
-receive-only and synthetic-probe cases still lost it near 90 seconds.
+call. Real ring reception continues during that interval and takes priority
+over a new manual call. The console shows the connection attempt while it waits.
+A device-ended call is terminal: Talk or View deliberately starts another one.
+The 2026-12-19 capture ended about 95 seconds after Answer; this is a device
+RELEASE, not a local browser Stop. Immediate inline re-dial had restored video
+without restoring source audio. The final implementation honors that hangup.
+
+An entrance control during an owned native call uses DATA on that call's
+connection. A conflicting manual view is ended before a standalone control,
+so opening a door can end that manual conversation; use Talk again afterwards.
+A matching protocol acknowledgment does not prove a mechanical latch position.
+No acknowledgment produces an explicit uncertain outcome and no automatic retry.
 
 ## Clips
 

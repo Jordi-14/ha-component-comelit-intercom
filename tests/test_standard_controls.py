@@ -146,3 +146,40 @@ async def test_implementation_choices_and_enable_gates_are_not_in_the_options_fo
     assert not keys & retired
     assert {"protocol_profile", "record_on_ring", "incoming_call_sensor"} <= keys
     assert "create_dedicated_user" not in {getattr(key, "schema", key) for key in STEP_USER_DATA_SCHEMA.schema}
+
+
+async def test_owned_native_call_uses_in_call_data_without_competing_transaction():
+    owner = coordinator()
+    target = door()
+    result = ControlResult(ControlStatus.ACCEPTED, target.apt_address, target.output_index, dispatched=True)
+    session = owner._video_session = MagicMock(
+        active=True,
+        _inbound=True,
+        entrance_address=target.apt_address,
+        async_open_door_in_call=AsyncMock(return_value=result),
+    )
+    with patch("custom_components.comelit_intercom.coordinator.execute_control", new=AsyncMock()) as outside:
+        await owner.async_open_door(target)
+    session.async_open_door_in_call.assert_awaited_once_with(target)
+    outside.assert_not_awaited()
+    assert owner._video_session is session
+
+
+async def test_manual_call_is_released_before_a_separate_door_transaction():
+    owner = coordinator()
+    target = door()
+    owner._video_session = MagicMock(active=True, _inbound=False, entrance_address=target.apt_address)
+    order = []
+    owner._async_stop_video_locked = AsyncMock(side_effect=lambda **kwargs: order.append("stop"))
+    result = ControlResult(ControlStatus.ACCEPTED, target.apt_address, target.output_index, dispatched=True)
+
+    async def control(*args):
+        order.append("control")
+        return result
+
+    with patch("custom_components.comelit_intercom.coordinator.execute_control", new=control):
+        await owner.async_open_door(target)
+    assert order == ["stop", "control"]
+    owner._async_stop_video_locked.assert_awaited_once_with(
+        restore_listener=True, reason="manual view ended for door control"
+    )

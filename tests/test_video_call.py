@@ -746,8 +746,6 @@ class TestInlineReestablish:
         mock_client = MagicMock()
         mock_client.read_response = mock_read_response
         mock_client.send_binary = AsyncMock(side_effect=lambda ch, data: sent_data.append(data))
-        mock_client.close_media_channel = AsyncMock()
-        mock_client.open_channel = AsyncMock(return_value=MagicMock(server_channel_id=0xBEEF))
 
         # register_placeholder_channel must return a channel with an open_event
         placeholder = MagicMock()
@@ -785,8 +783,6 @@ class TestInlineReestablish:
             and struct.unpack_from(">H", d, 6)[0] == ACTION_RTPC_LINK
         ]
         assert rtpc_link_messages, "No RTPC_LINK message (0x1840/0x000A) was sent"
-        assert all(struct.unpack_from("<H", packet, 16)[0] == 0xBEEF for packet in rtpc_link_messages)
-        assert session._rtpc1_server_id == 0xBEEF
 
         # VIDEO_CONFIG: prefix 0x1840 (encode_video_config)
         # Verify it matches what encode_video_config would produce (not _resp).
@@ -799,7 +795,6 @@ class TestInlineReestablish:
             and struct.unpack_from(">H", d, 6)[0] == 0x001A
         ]
         assert video_config_messages, "No VIDEO_CONFIG message (0x1840) was sent during renewal"
-        assert struct.unpack_from("<H", video_config_messages[0], 16)[0] == 0xBEEF
         assert [c[0] for c in session._rtsp_server.method_calls] == ["mark_not_ready", "reset", "mark_ready"]
         session._on_ctpp_init.assert_called_once_with(fixed_ts)
         width, height, fps = (1024, 608, 25) if quality == "high" else (800, 480, 16)
@@ -2690,11 +2685,12 @@ async def test_device_release_marks_call_inactive_before_callback_and_skips_seco
     session._inbound = True
     session._active = True
     session._device_rtpc_req_id = 0x8D02
+    session._call_counter = 0x010127C0
     packet = bytes.fromhex("40 18 40 27 01 01 00 03 00 0e 00")
     callback.side_effect = lambda _: (
         pytest.fail("Release callback ran before call became inactive") if session.active else None
     )
-    assert await session._handle_inbound_release(client, MagicMock(), packet, "SB0000011", "SB100001")
+    assert await session._handle_device_release(client, MagicMock(), packet, "SB0000011", "SB100001")
     callback.assert_called_once_with(0)
     session._hangup_inbound = AsyncMock()
     session._cleanup = AsyncMock()
@@ -2703,41 +2699,43 @@ async def test_device_release_marks_call_inactive_before_callback_and_skips_seco
     session._cleanup.assert_awaited_once()
 
 
-async def test_renewal_replaces_receive_handles_without_replacing_receiver():
-    from custom_components.comelit_intercom.channels import Channel, ChannelType
-
-    client = MagicMock()
-    fresh_audio = Channel("RTPC", ChannelType.UAUT, 2, server_channel_id=0x4567, is_open=True)
-    video = Channel("RTPC2", ChannelType.UAUT, 3, server_channel_id=0x5678, is_open=True)
-    client.close_media_channel = AsyncMock()
-    client.open_channel = AsyncMock(side_effect=[fresh_audio, video])
-    client.get_channel.return_value = video
-    receiver = MagicMock()
-    session = VideoCallSession(client, MagicMock())
-    session._rtp_receiver = receiver
-    old_reader = asyncio.create_task(asyncio.sleep(100))
-    session._tcp_task = old_reader
-    router = AsyncMock()
-    with patch.object(VideoCallSession, "_tcp_inbound_media_router", router):
-        result = await session._renew_receive_channels(client)
-        await asyncio.sleep(0)
-        assert result == (fresh_audio, video)
-        assert old_reader.cancelled()
-        receiver.set_audio_req_id.assert_called_once_with(0x4567)
-        assert [call.args[0] for call in client.close_media_channel.await_args_list] == ["RTPC", "RTPC2"]
-        assert [call.args[0] for call in client.open_channel.await_args_list] == ["RTPC", "RTPC2"]
-        router.assert_awaited_once_with(client, fresh_audio, video, receiver)
-        receiver.set_media_req_id.assert_called_once_with(0x5678)
-        await session._tcp_task
+@pytest.mark.parametrize("inbound", [False, True])
+async def test_device_release_is_terminal_once_for_manual_and_incoming_calls(inbound):
+    client = MagicMock(send_binary=AsyncMock())
+    callback = MagicMock()
+    session = VideoCallSession(client, MagicMock(), on_release=callback)
+    session._inbound = inbound
+    session._active = True
+    session._call_counter = 0x01012740
+    release = bytes.fromhex("60 18 c0 27 02 02 00 03 00 0e 00")
+    for _ in range(2):
+        assert await session._handle_device_release(client, MagicMock(), release, "SB0000011", "SB100001")
+    assert not session.active
+    callback.assert_called_once_with(0)
+    assert client.send_binary.await_count == 2  # retransmits are acknowledged, not notified twice
+    assert client.send_binary.call_args.args[1][2:4] == b"\x40\x27"
 
 
-async def test_renewed_udp_association_uses_fresh_device_handle_and_token():
-    client = MagicMock()
-    client.close_media_channel = AsyncMock()
-    reply = bytes(16) + struct.pack("<H", 0xCAFE)
-    client.open_channel = AsyncMock(return_value=MagicMock(server_channel_id=0x4567, open_response_body=reply))
-    session = VideoCallSession(client, MagicMock())
-    session._rtp_receiver = MagicMock(renew_control=AsyncMock())
-    await session._renew_udp_association(client)
-    client.close_media_channel.assert_awaited_once_with("UDPM")
-    session._rtp_receiver.renew_control.assert_awaited_once_with(0x4567, 0xCAFE)
+async def test_release_ack_failure_still_notifies_owner_and_clears_active_state():
+    client = MagicMock(send_binary=AsyncMock(side_effect=ConnectionError("offline")))
+    callback = MagicMock()
+    session = VideoCallSession(client, MagicMock(), on_release=callback)
+    session._active = True
+    session._call_counter = 0x01012740
+    with pytest.raises(ConnectionError):
+        await session._handle_device_release(
+            client, MagicMock(), bytes.fromhex("60 18 c0 27 02 02 00 03 00 0e 00"), "SB0000011", "SB100001"
+        )
+    assert not session.active
+    callback.assert_called_once_with(0)
+
+
+async def test_stale_release_on_another_connection_cannot_end_the_call():
+    session = VideoCallSession(MagicMock(), MagicMock(), on_release=MagicMock())
+    session._active = True
+    session._call_counter = 0x01012741
+    handled = await session._handle_device_release(
+        MagicMock(), MagicMock(), bytes.fromhex("60 18 c0 27 02 02 00 03 00 0e 00"), "SB0000011", "SB100001"
+    )
+    assert not handled and session.active
+    session._on_release.assert_not_called()

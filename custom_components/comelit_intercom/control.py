@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from .ctp import (
     FLAG_ACK,
+    FLAG_DATA,
     FLAG_FIN,
     FLAG_SYN,
     OP_INVITE,
@@ -32,6 +33,8 @@ from .ctp import (
 from .exceptions import ConnectionComelitError, ProtocolError
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .channels import Channel
     from .client import IconaBridgeClient
     from .models import Door
@@ -171,3 +174,96 @@ async def execute_control(
             with contextlib.suppress(TimeoutError, ConnectionError, OSError, ConnectionComelitError, ProtocolError):
                 async with asyncio.timeout(1.0):
                     await send(FLAG_FIN)
+
+
+async def execute_in_call_control(
+    client: IconaBridgeClient,
+    channel: Channel,
+    source: str,
+    door: Door,
+    next_counter: Callable[[], int],
+    send_lock: asyncio.Lock,
+    *,
+    deadline_seconds: float = 4.0,
+    acknowledgement_grace: float = 0.2,
+) -> ControlResult:
+    """Send DATA on an owned call, never SYN/FIN or a second actuation.
+
+    Observe acknowledgments without consuming the call's normal traffic.
+    A transport ACK proves receipt, not the physical position of the latch.
+    """
+    body = control_body(door)
+    expected: tuple[bytes, int] | None = None
+    inbox: asyncio.Queue[CtpPacket | None] = asyncio.Queue()
+    dispatched = False
+    acknowledged = False
+
+    def result(status: ControlStatus, detail: str, cause: int | None = None) -> ControlResult:
+        return ControlResult(status, door.apt_address, door.output_index, door.module_index, dispatched, cause, detail)
+
+    def observe(payload: bytes) -> bool:
+        if expected is None:
+            return False
+        try:
+            packet = parse_ctp_packet(payload)
+        except ValueError:
+            return False
+        if (
+            packet.connection == expected[0]
+            and packet.acknowledgement == expected[1]
+            and packet.source == door.apt_address
+            and packet.destination == source
+        ):
+            inbox.put_nowait(packet)
+        return False  # The call monitor still owns ACKs, RELEASE and incoming rings.
+
+    unsubscribe = client.subscribe_binary(channel, observe, lambda: inbox.put_nowait(None))
+    try:
+        async with asyncio.timeout(deadline_seconds):
+            async with send_lock:
+                counter = next_counter()
+                connection = counter.to_bytes(4, "little")[:2]
+                sequence = (counter >> 16) & 255
+                expected = (peer_connection_id(connection), (sequence + 1) & 255)
+                packet = build_ctp_packet(
+                    flags=FLAG_DATA,
+                    connection=connection,
+                    sequence=sequence,
+                    acknowledgement=(counter >> 24) & 255,
+                    body=body,
+                    source=source,
+                    destination=door.apt_address,
+                )
+                dispatched = True
+                await client.send_binary(channel, packet)
+            while True:
+                try:
+                    response = (
+                        await asyncio.wait_for(inbox.get(), acknowledgement_grace)
+                        if acknowledged
+                        else await inbox.get()
+                    )
+                except TimeoutError:
+                    return result(ControlStatus.ACCEPTED, "Matched in-call acknowledgment; latch position is unknown")
+                if response is None:
+                    return result(ControlStatus.UNCERTAIN, "Connection closed after dispatch")
+                if response.opcode == OP_RELEASE:
+                    cause = response.release_cause
+                    return result(
+                        ControlStatus.ACCEPTED
+                        if cause == 0
+                        else ControlStatus.REFUSED
+                        if cause is not None
+                        else ControlStatus.UNCERTAIN,
+                        "Matched in-call RELEASE; latch position is unknown",
+                        cause,
+                    )
+                if response.is_fin:
+                    return result(ControlStatus.UNCERTAIN, "Call closed before control completion")
+                acknowledged = True
+    except (TimeoutError, ConnectionError, OSError, ConnectionComelitError, ProtocolError) as err:
+        if acknowledged:
+            return result(ControlStatus.ACCEPTED, "Matched in-call acknowledgment; latch position is unknown")
+        return result(ControlStatus.UNCERTAIN, f"No matched in-call acknowledgment: {type(err).__name__}")
+    finally:
+        unsubscribe()  # Never close the call's connection with FIN.

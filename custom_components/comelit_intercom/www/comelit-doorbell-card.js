@@ -47,7 +47,7 @@ class ComelitDoorbellCard extends HTMLElement {
     const camera = hass.states?.[this._config?.camera_entity];
     if (camera?.state === "streaming" && this._participating()) this._observedActive = true;
     else if (camera?.state === "idle" && this._observedActive) {
-      this._finishLocal("Call ended by intercom", "ended");
+      this._finishLocal("Session ended", "ended");
     }
     this._updateView();
   }
@@ -220,7 +220,7 @@ class ComelitDoorbellCard extends HTMLElement {
       this._health = result.response;
       if (operation === this._operationGeneration) {
         if (this._health?.session_active && this._participating()) this._observedActive = true;
-        else if (this._observedActive) this._finishLocal("Call ended by intercom", "ended");
+        else if (this._observedActive) this._finishLocal("Session ended", "ended");
       }
       const missingAudio = this._state === "answered" && this._callStartedAt && Date.now() - this._callStartedAt > 15000 && this._health?.audio_packets === 0;
       if (operation === this._operationGeneration) this._audioStalled = !!this._health?.session_active && (this._health.audio_age > 10 || !!missingAudio);

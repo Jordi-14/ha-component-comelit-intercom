@@ -35,6 +35,7 @@ from .entity import ComelitEntity
 from .models import Camera as CameraModel
 from .models import PushEvent
 from .placeholder import PLACEHOLDER_JPEG
+from .snapshot import INITIAL_STILL_SETTLE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -170,6 +171,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self._viewer_started_video = False
         self._owned_session: VideoCallSession | None = None
         self._last_image: bytes | None = None
+        self._last_still_session: VideoCallSession | None = None
         self._last_image_at = 0.0
         self._ring_still_until = 0.0
         self._snapshot_task: asyncio.Task[bytes | None] | None = None
@@ -260,8 +262,8 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
             return self._last_image or PLACEHOLDER_JPEG
         if session is not None and session.active and session.rtp_receiver is not None:
             try:
-                async with asyncio.timeout(2.0):
-                    frame = await session.rtp_receiver.get_jpeg_frame()
+                async with asyncio.timeout(2.0 + INITIAL_STILL_SETTLE):
+                    frame = await self._get_still_frame(session)
             except TimeoutError:
                 frame = session.rtp_receiver.latest_frame
             if frame:
@@ -279,6 +281,21 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         except TimeoutError:
             return self._last_image or PLACEHOLDER_JPEG
 
+    async def _get_still_frame(self, session: VideoCallSession) -> bytes | None:
+        """Skip the call's first cached picture before publishing a new still."""
+        receiver = session.rtp_receiver
+        if receiver is None:
+            return None
+        frame = await receiver.get_jpeg_frame()
+        if self._last_still_session is not session:
+            await asyncio.sleep(INITIAL_STILL_SETTLE)
+            if self.coordinator.video_session is not session or not session.active:
+                return None
+            frame = await receiver.get_jpeg_frame()
+        if frame:
+            self._last_still_session = session
+        return frame
+
     async def _refresh_snapshot(self) -> bytes | None:
         owned = False
         session = None
@@ -291,7 +308,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                 return self._last_image or PLACEHOLDER_JPEG
             if session.rtp_receiver is not None:
                 async with asyncio.timeout(8.0):
-                    frame = await session.rtp_receiver.get_jpeg_frame()
+                    frame = await self._get_still_frame(session)
                 if frame:
                     self._last_image, self._last_image_at = frame, time.monotonic()
         except Exception:

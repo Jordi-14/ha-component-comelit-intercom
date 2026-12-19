@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+# A 6741W can begin a call with the previous call's picture; a new one follows.
+INITIAL_STILL_SETTLE = 1.5
+
 # How long after the video becomes ready we keep looking for a better frame.
 SNAPSHOT_WINDOW = 2.5
 # How often the latest decoded frame is sampled.

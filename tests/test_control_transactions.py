@@ -169,3 +169,62 @@ async def test_only_the_control_channel_close_interrupts_its_waiter():
     result = await asyncio.wait_for(pending, 0.1)
     assert result.status == ControlStatus.UNCERTAIN
     assert client.send_binary.await_count == 1
+
+
+async def test_in_call_control_sends_data_once_and_leaves_ack_with_call_monitor():
+    from custom_components.comelit_intercom.control import execute_in_call_control
+
+    client, channel = panel()
+    sent = []
+    lock = asyncio.Lock()
+
+    def counter():
+        assert lock.locked()
+        return 0x44FF1234
+
+    async def send(ch, payload):
+        request = parse_ctp_packet(payload)
+        sent.append(request)
+        client._dispatch(ch.server_channel_id, response(request, body=b"", flags=0))
+
+    client.send_binary = AsyncMock(side_effect=send)
+    result = await execute_in_call_control(
+        client, channel, SOURCE, door(), counter, lock, deadline_seconds=0.1, acknowledgement_grace=0.001
+    )
+    assert result.status == ControlStatus.ACCEPTED
+    assert len(sent) == 1 and sent[0].flags == 0x40
+    assert sent[0].sequence == 255 and sent[0].acknowledgement == 0x44
+    assert sent[0].body == control_body(door())
+    assert not channel.response_queue.empty()  # the call still sees its ACK
+    assert client._binary_subscribers == {} and channel.is_open
+
+
+@pytest.mark.parametrize("cause,status", [(8, ControlStatus.REFUSED), (0, ControlStatus.ACCEPTED)])
+async def test_in_call_release_is_observed_but_not_stolen_from_call_lifecycle(cause, status):
+    from custom_components.comelit_intercom.control import execute_in_call_control
+
+    client, channel = panel()
+
+    async def send(ch, payload):
+        client._dispatch(ch.server_channel_id, response(parse_ctp_packet(payload), cause=cause))
+
+    client.send_binary = AsyncMock(side_effect=send)
+    result = await execute_in_call_control(client, channel, SOURCE, door(), lambda: 0x44011234, asyncio.Lock())
+    assert result.status == status and result.cause == cause
+    assert client.send_binary.await_count == 1
+    assert parse_ctp_packet(channel.response_queue.get_nowait()).opcode == 14
+    assert channel.is_open
+
+
+async def test_in_call_delivery_without_ack_is_uncertain_and_never_replayed_or_finished():
+    from custom_components.comelit_intercom.control import execute_in_call_control
+
+    client, channel = panel()
+    client.send_binary = AsyncMock()
+    result = await execute_in_call_control(
+        client, channel, SOURCE, door(), lambda: 0x44011234, asyncio.Lock(), deadline_seconds=0.01
+    )
+    assert result.status == ControlStatus.UNCERTAIN and result.dispatched
+    assert client.send_binary.await_count == 1
+    assert parse_ctp_packet(client.send_binary.call_args.args[1]).flags == 0x40
+    assert client._binary_subscribers == {}

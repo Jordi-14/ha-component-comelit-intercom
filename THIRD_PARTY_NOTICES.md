@@ -81,3 +81,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+
+The December 19 console/lifecycle work was independently implemented and
+cross-checked against these newer references:
+
+- [zmanuel1234/homebridge-comelit-doorbell PR 153](https://github.com/zmanuel1234/homebridge-comelit-doorbell/pull/153), head `b33f66a25bed61e47c9b8c7265d4c39daac80d65`, Apache-2.0: terminal-call deduplication, panel reopening interval, native-call door control and viewer/recovery ownership.
+- [mkorpar 6741W recovery branch](https://github.com/mkorpar/hass-comelit-icona/tree/f12c6b705334c9ba7d6beeeb65b08dfbd39c2328), GPL-3.0: incoming connection ownership and acknowledgment-based native unlock. Our on-demand calling remains supported.
+- [Danimal4326/comelit-man PR 11](https://github.com/Danimal4326/comelit-man/pull/11), head `03ea5b646990f14d1de0562af05c3c4997041faf`, Apache-2.0: UI/audio playback behavior and RTPC1/RTPC2 routing cross-check.
+- [mmattia09 ring-video commit](https://github.com/mmattia09/homeassistant-comelit/commit/725ed2691cb3ba43a09d8f20f7117c103074231b), MIT with retained Apache-2.0 portions: busy-ring ownership, new-ring startup races and stale first-picture behavior.

@@ -67,8 +67,6 @@ async def test_renewal_reoffers_audio_after_voice():
     event.set()
     client = MagicMock(send_binary=AsyncMock(), read_response=AsyncMock(return_value=b""))
     client.register_placeholder_channel.return_value = SimpleNamespace(open_event=event, server_channel_id=0x5555)
-    client.close_media_channel = AsyncMock()
-    client.open_channel = AsyncMock(return_value=SimpleNamespace(server_channel_id=0x3333, open_response_body=b""))
     session = VideoCallSession(client, DeviceConfig(apt_address="SB000001", apt_subaddress=1))
     with (
         patch("custom_components.comelit_intercom.video_call.ctpp_init_sequence", new=AsyncMock()),
@@ -79,7 +77,7 @@ async def test_renewal_reoffers_audio_after_voice():
         await session._inline_reestablish(client, MagicMock(), "SB0000011", "SB100001", 0x1111, 0x2222, 0)
     packets = [parse_ctp_packet(c.args[1]) for c in client.send_binary.await_args_list]
     assert [p.opcode for p in packets[-2:]] == [0x70, 0x11]
-    assert struct.unpack_from("<H", packets[-1].body, 8)[0] == 0x3333
+    assert struct.unpack_from("<H", packets[-1].body, 8)[0] == 0x1111
     assert session.renewal_count == 1
 
 

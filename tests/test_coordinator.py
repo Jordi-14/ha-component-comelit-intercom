@@ -1910,12 +1910,18 @@ class TestAsyncStartInboundVideo:
             return frame, 50.0
 
         monkeypatch.setattr("custom_components.comelit_intercom.coordinator.capture_best_frame", sample)
+        monkeypatch.setattr("custom_components.comelit_intercom.coordinator.INITIAL_STILL_SETTLE", 0)
 
     def _coord(self, *, with_rtsp: bool = True):
         coord = _make_coordinator(with_client=True)
-        coord.config_entry.async_create_background_task.side_effect = lambda _hass, coro, *_args: asyncio.create_task(
-            coro
-        )
+        coord._test_tasks = []
+
+        def background(_hass, coro, *_args):
+            task = asyncio.create_task(coro)
+            coord._test_tasks.append(task)
+            return task
+
+        coord.config_entry.async_create_background_task.side_effect = background
         events: list = []
         coord._push_callbacks[events.append] = None
         coord._notify_video_state_change = AsyncMock()
@@ -1948,7 +1954,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         session.start_inbound.assert_awaited_once()
         assert coord._video_session is session
@@ -1965,7 +1971,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         assert coord.last_ring_snapshot == b"\xff\xd8warm"
 
@@ -1977,7 +1983,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         assert coord.last_ring_snapshot == b"\xff\xd8fresh"
 
@@ -1989,7 +1995,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         assert coord.last_ring_snapshot is None
         assert [e.event_type for e in events] == []
@@ -2001,7 +2007,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         session.rtp_receiver.attach_backchannel_queue.assert_called_once_with(coord._rtsp_server.backchannel_queue)
 
@@ -2012,7 +2018,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         assert [e.event_type for e in events] == ["missed_call"]
         assert coord._video_session is None
@@ -2029,7 +2035,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         listener.stop_task.assert_awaited_once()
         assert coord._vip_listener is None
@@ -2044,7 +2050,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         assert coord._video_session is session
 
@@ -2054,7 +2060,7 @@ class TestAsyncStartInboundVideo:
         coord._config = None
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession") as vcs:
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
         vcs.assert_not_called()
         assert events == []
 
@@ -2065,7 +2071,7 @@ class TestAsyncStartInboundVideo:
         try:
             with patch("custom_components.comelit_intercom.coordinator.VideoCallSession") as vcs:
                 await coord.async_start_inbound_video("SB100001", 0x1234)
-                await asyncio.sleep(0)
+                await asyncio.gather(*coord._test_tasks)
             vcs.assert_not_called()
         finally:
             coord._video_start_lock.release()
@@ -2076,7 +2082,7 @@ class TestAsyncStartInboundVideo:
         coord._client = None
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession") as vcs:
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
         vcs.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2086,7 +2092,7 @@ class TestAsyncStartInboundVideo:
 
         with patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session):
             await coord.async_start_inbound_video("SB100001", 0x1234)
-            await asyncio.sleep(0)
+            await asyncio.gather(*coord._test_tasks)
 
         assert coord._video_session is session
         assert [e.event_type for e in events] == ["ring_snapshot"]
@@ -2387,3 +2393,85 @@ async def test_passive_missed_call_outcome_is_not_duplicated_by_late_idle():
         await coord.async_stop_video()
         coord._on_call_idle(["SB100001"])
     assert [event.event_type for event in events] == ["missed_call"]
+
+
+async def test_manual_start_keeps_ring_listener_and_yields_to_ring_during_reopen_wait():
+    coord = _make_coordinator(with_client=True)
+    coord._video_reopen_after = 120
+    coord._ensure_vip_listener = AsyncMock()
+
+    async def ring_during_wait(delay):
+        coord._pending_inbound_ring = "SB100001"
+        coord._pending_ring_ts = 42
+
+    with (
+        patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=100),
+        patch("custom_components.comelit_intercom.coordinator.asyncio.sleep", side_effect=ring_during_wait),
+        patch("custom_components.comelit_intercom.coordinator.VideoCallSession") as factory,
+        pytest.raises(Exception),
+    ):
+        await coord.async_start_video(by_user=True)
+    coord._ensure_vip_listener.assert_awaited_once()
+    factory.assert_not_called()
+    assert coord._pending_inbound_ring == "SB100001"
+
+
+async def test_view_start_adopts_native_ring_that_arrives_while_manual_dial_is_in_flight():
+    coord = _make_coordinator(with_client=True)
+
+    async def busy(**kwargs):
+        coord._pending_inbound_ring = "SB100001"
+        coord._pending_ring_ts = 42
+        raise RuntimeError("panel is busy with the new ring")
+
+    async def native(*args):
+        coord._video_session = MagicMock(active=True)
+
+    coord.async_start_video = AsyncMock(side_effect=busy)
+    coord.async_start_inbound_video = AsyncMock(side_effect=native)
+    assert await coord.async_ensure_video() is False
+    coord.async_start_inbound_video.assert_awaited_once_with("SB100001", 42)
+
+
+async def test_manual_start_release_callback_cannot_publish_ended_session():
+    coord = _make_coordinator(with_client=True)
+    coord._ensure_vip_listener = AsyncMock()
+    session = MagicMock()
+    session.stop = AsyncMock()
+    callbacks = {}
+
+    def factory(*args, **kwargs):
+        callbacks.update(kwargs)
+        return session
+
+    async def start():
+        callbacks["on_release"](0)
+
+    session.start = AsyncMock(side_effect=start)
+    with (
+        patch("custom_components.comelit_intercom.coordinator.VideoCallSession", side_effect=factory),
+        pytest.raises(RuntimeError, match="cancelled"),
+    ):
+        await coord.async_start_video(by_user=True)
+    assert coord._video_session is None
+    assert coord._starting_video_session is None
+
+
+async def test_ring_snapshot_settles_before_publishing_a_previous_call_picture():
+    coord = _make_coordinator()
+    session = MagicMock(active=True)
+    session.rtp_receiver.latest_frame = b"previous-call"
+    coord._video_session = session
+
+    async def settle(_delay):
+        session.rtp_receiver.latest_frame = b"fresh-call"
+
+    async def sample(get_frame, is_active, publish):
+        publish(get_frame(), 50.0)
+
+    with (
+        patch("custom_components.comelit_intercom.coordinator.asyncio.sleep", side_effect=settle),
+        patch("custom_components.comelit_intercom.coordinator.capture_best_frame", side_effect=sample),
+    ):
+        await coord._capture_ring_snapshot(session, "SB100001")
+    assert coord.last_ring_snapshot == b"fresh-call"

@@ -16,10 +16,11 @@ if TYPE_CHECKING:
 from .channels import Channel, ChannelType
 from .client import IconaBridgeClient
 from .const import DEFAULT_PROTOCOL_PROFILE, DEFAULT_VIDEO_QUALITY, DOMAIN, VIDEO_QUALITY_PROFILES
+from .control import ControlResult, execute_in_call_control
 from .ctp import parse_ctp_packet
 from .ctpp import ctpp_init_sequence
 from .exceptions import VideoCallError
-from .models import DeviceConfig
+from .models import DeviceConfig, Door
 from .protocol import (
     ack_word,
     advance_call_sequence,
@@ -94,6 +95,7 @@ class VideoCallSession:
     # seq + 1), tracked from its frames; None until one is seen.
     _peer_ack: int | None = None
     _on_release: Callable[[int], None] | None = None
+    _release_noticed = False
 
     # Channel names opened by start() — cleaned up on stop without
     # disconnecting the shared client.
@@ -147,6 +149,7 @@ class VideoCallSession:
         # Invoked with the RELEASE cause when the device ends an inbound call
         # (10 = answered by another receiver, 0 = caller left / timed out).
         self._on_release = on_release
+        self._release_noticed = False
         self._config = config
         self._audio_requested = enable_audio
         self._entrance_address = entrance_address
@@ -727,6 +730,14 @@ class VideoCallSession:
                 translation_key="video_call_failed",
             ) from e
 
+    async def async_open_door_in_call(self, door: Door) -> ControlResult:
+        """Release a target on this owned incoming call without opening a competitor."""
+        channel = self._client.get_channel("CTPP")
+        if not self._active or not self._inbound or channel is None:
+            raise VideoCallError("The incoming call ended before the door command")
+        source = f"{self._config.apt_address}{self._config.apt_subaddress}"
+        return await execute_in_call_control(self._client, channel, source, door, self._next_counter, self._ctpp_lock)
+
     async def stop(self, reason: str = "user request") -> None:
         """Stop the video session and clean up."""
         _LOGGER.info("Stopping video call session (%s)", reason)
@@ -979,7 +990,7 @@ class VideoCallSession:
                 self._note_peer_frame(resp)
                 msg_type = struct.unpack_from("<H", resp, 0)[0]
                 action = struct.unpack_from(">H", resp, 6)[0] if len(resp) >= 8 else 0
-                if await self._handle_inbound_release(client, ctpp, resp, our_addr, entrance_addr):
+                if await self._handle_device_release(client, ctpp, resp, our_addr, entrance_addr):
                     continue
                 if msg_type == 0x1840:
                     if action == 0x0003:
@@ -1194,14 +1205,15 @@ class VideoCallSession:
     ) -> int:
         """Perform inline re-establishment after CALL_END, returning updated counter.
 
-        Rebuild the lease-bound media transport on the same TCP/CTPP
-        connection, preserving the receiver and HA's connected RTSP clients.
+        Full media session restart on the same TCP/CTPP connection — verified
+        working in commit efc75d91 on the dedicated-connection architecture and
+        confirmed to work identically on the shared-connection architecture.
 
         Sequence (from working reference implementation):
         1. ACK CALL_END with transform(device_ts) — PCAP-verified format
         2. CTPP init + ACK pair (resets device-side session state)
-        3. New call_init, fresh UDP association/socket and codec exchange
-        4. Fresh audio/video RTPC handles + RTPC_LINK + VIDEO_CONFIG
+        3. New call_init + codec exchange (reuse existing RTPC channels)
+        4. RTPC_LINK + VIDEO_CONFIG
         5. Wait for device RTPC, ACK its link
         6. Extended initial peer/accept — enable audio on the new call
         7. Replace the microphone sender and drain stale RTSP queues
@@ -1241,9 +1253,6 @@ class VideoCallSession:
         call_ts = (init_ts + 1) & 0xFFFFFFFF
         call_counter = call_ts
         await client.send_binary(ctpp, encode_call_init(our_addr, entrance_addr, call_ts))
-        # UDPM belongs to this call's media lease. Discover a fresh
-        # socket with its new token before linking the receive channels.
-        await self._renew_udp_association(client)
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(VIDEO_RESPONSE_TIMEOUT):
                 await self._read_call_response(client, ctpp, our_addr, entrance_addr, call_counter)
@@ -1251,14 +1260,7 @@ class VideoCallSession:
         await client.send_binary(ctpp, encode_call_ack(our_addr, entrance_addr, call_counter))
         call_counter = await self._run_codec_exchange(client, ctpp, our_addr, entrance_addr, call_counter)
 
-        # CALL_END retires the media lease. Rebuild the UDP association and
-        # both receive channels as on initial setup; the old handles remaining
-        # locally open does not establish a valid lease for the new call.
-        audio, video = await self._renew_receive_channels(client)
-        rtpc1_server_id = self._rtpc1_server_id = audio.server_channel_id
-        media_req_id = video.server_channel_id
-
-        # 5. RTPC_LINK + VIDEO_CONFIG on this call's fresh receive channels
+        # 5. RTPC_LINK + VIDEO_CONFIG (reuse existing RTPC channels)
         await client.send_binary(
             ctpp,
             encode_rtpc_link(our_addr, entrance_addr, rtpc1_server_id, call_counter),
@@ -1295,36 +1297,6 @@ class VideoCallSession:
 
         _LOGGER.debug("Re-establish: done, counter=0x%08X", call_counter)
         return call_counter
-
-    async def _renew_udp_association(self, client: IconaBridgeClient) -> None:
-        """Bind the renewed call to a fresh device UDP association."""
-        await client.close_media_channel("UDPM")
-        udpm = await client.open_channel("UDPM", ChannelType.UAUT, trailing_byte=1)
-        token = struct.unpack_from("<H", udpm.open_response_body, 16)[0] if len(udpm.open_response_body) >= 18 else 0
-        if self._rtp_receiver is not None:
-            await self._rtp_receiver.renew_control(udpm.server_channel_id, token)
-        self._note("udp_association_renewed", control_handle=udpm.server_channel_id)
-
-    async def _renew_receive_channels(self, client: IconaBridgeClient) -> tuple[Channel, Channel]:
-        """Replace leased media handles while keeping the receiver and RTSP output."""
-        task, self._tcp_task = self._tcp_task, None
-        if task is not None:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        for name in ("RTPC", "RTPC2"):
-            await client.close_media_channel(name)
-        audio = await client.open_channel("RTPC", ChannelType.UAUT, trailing_byte=1)
-        video = await client.open_channel("RTPC2", ChannelType.UAUT, trailing_byte=1, wire_name="RTPC")
-        receiver = self._rtp_receiver
-        if receiver is not None:
-            receiver.set_audio_req_id(audio.server_channel_id)
-            receiver.set_media_req_id(video.server_channel_id)
-            self._tcp_task = asyncio.create_task(self._tcp_inbound_media_router(client, audio, video, receiver))
-        self._note(
-            "receive_channels_renewed", audio_handle=audio.server_channel_id, video_handle=video.server_channel_id
-        )
-        return audio, video
 
     async def _send_initial_acceptance(self, ctpp: Channel, our_addr: str, entrance: str, counter: int) -> int:
         """Keep the selector/6701W ZERO out of the 6741W manual-audio flow."""
@@ -1694,27 +1666,33 @@ class VideoCallSession:
                 if not task.cancelled():
                     task.exception()
 
-    async def _handle_inbound_release(
+    async def _handle_device_release(
         self, client: IconaBridgeClient, ctpp: Channel, resp: bytes, our_addr: str, entrance_addr: str
     ) -> bool:
-        """Handle the device's RELEASE (000e + cause) of the ring's call; True if it was one.
+        """Handle an explicit device RELEASE once, for incoming and manual calls.
 
         Cause 10: another receiver answered; 0: the caller left or it timed out.
         """
-        if not self._inbound or len(resp) < 11 or resp[1] != 0x18 or resp[0] not in (0x40, 0x60):
+        if len(resp) < 8 or resp[1] != 0x18 or not self._same_call_connection(resp, self._call_counter):
             return False
-        if struct.unpack_from(">H", resp, 6)[0] != 0x0003 or struct.unpack_from(">H", resp, 8)[0] != 0x000E:
+        empty_fin = resp[0] == 0x20 and resp[6:8] == b"\x00\x00"
+        release = len(resp) >= 11 and resp[0] in (0x40, 0x60) and resp[6:10] == b"\x00\x03\x00\x0e"
+        if not (empty_fin or release):
             return False
-        cause = resp[10]
-        ack_ts = _transform_device_ts(struct.unpack_from("<I", resp, 2)[0])
-        await client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance_addr, ack_ts))
-        _LOGGER.info("Inbound call released by the device (cause %d)", cause)
-        # The peer already released this call. Do not send another hangup
-        # exchange against a closed audio channel or wait for impossible ACKs.
+        cause = 0 if empty_fin else resp[10]
+        peer_word = int.from_bytes(resp[2:6], "little")
+        ack_ts = fin_word(peer_word) if empty_fin else ack_word(peer_word)
+        first = not self._release_noticed
+        self._release_noticed = True
         self._active = False
-        self._note("device_release", cause=cause)
-        if self._on_release:
-            self._on_release(cause)
+        try:
+            await client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance_addr, ack_ts))
+        finally:
+            if first:
+                _LOGGER.info("Call released by the device (cause %d)", cause)
+                self._note("device_release", cause=cause)
+                if self._on_release:
+                    self._on_release(cause)
         return True
 
     def _note_peer_frame(self, data: bytes) -> None:

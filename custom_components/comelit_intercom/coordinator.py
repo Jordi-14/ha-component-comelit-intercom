@@ -57,7 +57,7 @@ from .route_identifier import (
     is_usable_hash,
 )
 from .rtsp_server import LocalRtspServer
-from .snapshot import capture_best_frame
+from .snapshot import INITIAL_STILL_SETTLE, capture_best_frame
 from .video_call import VideoCallSession
 from .vip_listener import VipEventListener
 from .visitor_access import VisitorAccess
@@ -183,6 +183,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
     config_entry: ComelitLocalConfigEntry
     _video_reopen_after = 0.0
     _pending_ring_ts: int | None = None
+    _starting_video_session: VideoCallSession | None = None
     shared_panel_mode = False
     ring_video = True
     _shutting_down = False
@@ -1409,7 +1410,23 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             if channel is None:
                 raise RuntimeError("No CTPP registration available")
             source = f"{self._config.apt_address}{self._config.apt_subaddress}"
-            result = await execute_control(self._client, channel, source, door)
+            session = self._video_session
+            owned_target = session is not None and session.active and session.entrance_address == door.apt_address
+            if owned_target and session is not None and session._inbound:
+                result = await session.async_open_door_in_call(door)
+            else:
+                if owned_target:
+                    # The 6741W refuses a competing open during our manual
+                    # call, and does not reliably execute an in-call open in
+                    # that mode. Release it first, as the Comelit app does.
+                    self.request_video_stop(by_user=False)
+                    await self._async_stop_video_locked(
+                        restore_listener=True, reason="manual view ended for door control"
+                    )
+                    channel = self._client.get_channel("CTPP")
+                    if channel is None:
+                        raise RuntimeError("Registration unavailable after ending the manual view")
+                result = await execute_control(self._client, channel, source, door)
             self._report_control(result)
             if result.status == ControlStatus.REFUSED:
                 raise DoorOpenError(f"Panel refused the control (cause {result.cause})")
@@ -1520,10 +1537,16 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
             reopen_delay = self._video_reopen_after - time.monotonic()
             if reopen_delay > 0:
+                # Continue receiving actual invitations while a manual call
+                # waits for the panel's reopening interval.
+                await self._ensure_vip_listener()
                 _LOGGER.info("Waiting %.1fs before reopening manual-view audio", reopen_delay)
                 await asyncio.sleep(reopen_delay)
                 if self._video_stopped_by_user:
                     raise RuntimeError("Video start cancelled while waiting for the panel")
+
+            if self._pending_inbound_ring is not None:
+                raise VideoCallError(translation_domain=DOMAIN, translation_key="incoming_session_unavailable")
 
             # Pause the VIP listener task so it doesn't consume CTPP messages
             # meant for the video session. The CTPP channel itself stays open
@@ -1565,6 +1588,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 rtsp_server=self._rtsp_server,
                 on_call_end=lambda: self._on_video_call_end(session),
                 on_timeout=lambda: self._on_video_call_end(session),
+                on_release=lambda cause: self._on_inbound_released(cause, session),
                 on_ring=self._on_ring_during_video,
                 on_media_reestablished=self._on_media_reestablished,
             )
@@ -1582,6 +1606,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             # CTPP is in flight.  go2rtc's WebRTC path queries the URL
             # through a different code path and is not affected, so the
             # user-visible latency stays at ~3 s.
+            self._starting_video_session = session
             try:
                 await session.start()
                 if stop_generation != getattr(self, "_video_stop_generation", 0):
@@ -1613,6 +1638,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             except BaseException:
                 await self._ensure_vip_listener()
                 raise
+            finally:
+                self._starting_video_session = None
 
     async def async_ensure_video(self, entrance_address: str | None = None, enable_audio: bool = True) -> bool:
         """Reuse a matching call; a real pending ring takes priority over self-view."""
@@ -1654,6 +1681,12 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 by_user=True, entrance_address=entrance_address, enable_audio=enable_audio, reset_recovery_budget=False
             )
         except Exception:
+            pending = self._pending_inbound_ring
+            ring_ts = self._pending_ring_ts
+            if pending is not None and ring_ts is not None and entrance_address in (None, pending):
+                await self.async_start_inbound_video(pending, ring_ts)
+                if self._video_session is not None and self._video_session.active:
+                    return False
             self._consumer_failures = [*failures, now]
             raise
         self._consumer_failures = []
@@ -1941,6 +1974,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         receiver = session.rtp_receiver
         if receiver is None:
             return
+        await asyncio.sleep(INITIAL_STILL_SETTLE)
+        if self._video_session is not session or not session.active:
+            return
         initial = receiver.latest_frame
         if initial is None:
             with contextlib.suppress(TimeoutError):
@@ -1997,7 +2033,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             return bool(accepted)
 
     def _on_inbound_released(self, cause: int, session: VideoCallSession | None = None) -> None:
-        """The device ended the ring's call (RELEASE): stop the passive session.
+        """The device explicitly ended this incoming or manual call.
 
         Cause 10 means another receiver (wall monitor, phone, Homebridge)
         answered: that is not a missed call.
@@ -2006,6 +2042,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             session is not None
             and session is not self._video_session
             and session is not getattr(self, "_starting_inbound_session", None)
+            and session is not self._starting_video_session
         ):
             return
         if cause == 10 and not self._inbound_answered:

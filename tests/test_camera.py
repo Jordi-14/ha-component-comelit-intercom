@@ -1068,3 +1068,15 @@ async def test_last_viewer_does_not_interrupt_an_active_clip(camera):
     with patch("custom_components.comelit_intercom.camera.VIEWER_HANGUP_DELAY", 0):
         await camera._hangup_after_last_viewer()
     camera.coordinator.async_stop_video.assert_not_awaited()
+
+
+async def test_new_session_still_skips_cached_first_picture_then_reuses_warm_session(camera):
+    from custom_components.comelit_intercom.snapshot import INITIAL_STILL_SETTLE
+
+    session = MagicMock(active=True)
+    session.rtp_receiver.get_jpeg_frame = AsyncMock(side_effect=[b"previous-call", b"fresh-call", b"warm-call"])
+    camera.coordinator.video_session = session
+    with patch("custom_components.comelit_intercom.camera.asyncio.sleep", new=AsyncMock()) as settle:
+        assert await camera._get_still_frame(session) == b"fresh-call"
+        assert await camera._get_still_frame(session) == b"warm-call"
+    settle.assert_awaited_once_with(INITIAL_STILL_SETTLE)

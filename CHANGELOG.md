@@ -2,10 +2,13 @@
 
 ## 2.0.0b11
 
-- Rebuild the call-scoped UDP association, socket and both receive handles before re-linking media; renewing only the audio handle did not restore source audio in the b10 hardware check.
-
-- Retire the decided call outcome before restoring registration: a late idle frame cannot mark an answered short call as missed or duplicate a missed-call event.
-- Serialize release uploads and retain an identical existing ZIP to avoid tag/release upload races.
+- Honor matched device RELEASE/FIN for incoming and manual calls, notify once, acknowledge with the correct connection role and clean up even when the ACK cannot be sent.
+- Keep ring reception active during the manual-call reopening interval and adopt a ring arriving during startup instead of placing a competing call.
+- Send native-call door control on the current call connection; release a conflicting manual view before a separate door transaction. Report matched acknowledgments, refusals and uncertain delivery without replay.
+- Retire decided outcomes so a late idle frame cannot mark an answered short call as missed or duplicate a missed-call event.
+- Skip the first still of a new media session, which can be a cached picture from the preceding call.
+- Serialize release uploads and retain an identical existing ZIP.
+- Remove the ineffective audio-channel renewal experiment; an explicit device hangup ends the conversation and restores standby.
 
 ## 2.0.0b10
 

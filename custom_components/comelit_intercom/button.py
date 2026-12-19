@@ -101,7 +101,12 @@ class ComelitStartVideoButton(ComelitEntity, ButtonEntity):
                 # View an actual ring passively; never replace it with a manual call.
                 await self.coordinator.async_ensure_video(enable_audio=False)
             else:
-                await self.coordinator.async_start_video(by_user=True)
+                try:
+                    await self.coordinator.async_start_video(by_user=True)
+                except Exception:
+                    if not self.coordinator.inbound_ring_pending:
+                        raise
+                    await self.coordinator.async_ensure_video(enable_audio=False)
             _LOGGER.debug("Video ready in %.1fs", time.monotonic() - t0)
         except VideoCallError:
             raise
