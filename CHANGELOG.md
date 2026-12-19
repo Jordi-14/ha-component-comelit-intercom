@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0b11
+
+- Retire the decided call outcome before restoring registration: a late idle frame cannot mark an answered short call as missed or duplicate a missed-call event.
+- Serialize release uploads and retain an identical existing ZIP to avoid tag/release upload races.
+
 ## 2.0.0b10
 
 - Open a fresh audio receive channel on call renewal, update its UDP handle and replace its TCP reader while preserving the watched video channel.

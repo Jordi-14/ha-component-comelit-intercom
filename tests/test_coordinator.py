@@ -2354,3 +2354,36 @@ def test_idle_notification_retires_stale_pending_ring():
         coord._on_call_idle(["SB100001"])
     assert coord._pending_inbound_ring is None
     assert coord._pending_ring_ts is None
+
+
+@pytest.mark.parametrize("media", [False, True])
+async def test_answered_call_cannot_be_reclassified_as_missed_by_late_idle(media):
+    coord = _make_coordinator(with_client=True)
+    events = []
+    coord._push_callbacks = {events.append: None}
+    coord._inbound_answered = True
+    coord._pending_inbound_ring = None
+    coord._last_ring_mono = 100
+    coord._ensure_vip_listener = AsyncMock()
+    if media:
+        coord._video_session = MagicMock(manual_audio_used=False, stop=AsyncMock())
+    with patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=101):
+        await coord.async_stop_video()
+        coord._on_call_idle(["SB100001"])
+    assert events == []
+    assert coord._last_ring_mono is None
+
+
+async def test_passive_missed_call_outcome_is_not_duplicated_by_late_idle():
+    coord = _make_coordinator(with_client=True)
+    events = []
+    coord._push_callbacks = {events.append: None}
+    coord._inbound_answered = False
+    coord._pending_inbound_ring = "SB100001"
+    coord._last_ring_mono = 100
+    coord._video_session = MagicMock(manual_audio_used=False, stop=AsyncMock())
+    coord._ensure_vip_listener = AsyncMock()
+    with patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=101):
+        await coord.async_stop_video()
+        coord._on_call_idle(["SB100001"])
+    assert [event.event_type for event in events] == ["missed_call"]

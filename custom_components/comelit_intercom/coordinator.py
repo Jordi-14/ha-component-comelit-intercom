@@ -2275,6 +2275,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """
         session = self._video_session
         if session is None:
+            if self._inbound_answered:
+                self._last_ring_mono = None
             self._pending_inbound_ring = None
             self._pending_ring_ts = None
             self._inbound_answered = False
@@ -2295,6 +2297,10 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self._pending_inbound_ring = None
         was_answered = self._inbound_answered
         self._inbound_answered = False
+        # This call's outcome is now decided. A late registration-idle frame
+        # must neither reclassify an answered call nor duplicate a missed one.
+        if was_answered or pending is not None:
+            self._last_ring_mono = None
         if pending is not None and not was_answered:
             _LOGGER.info("Missed call: passive session ended unanswered (caller=%s)", pending)
             self._on_push_event(
