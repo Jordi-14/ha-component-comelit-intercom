@@ -184,6 +184,7 @@ async def execute_in_call_control(
     next_counter: Callable[[], int],
     send_lock: asyncio.Lock,
     *,
+    peer_address: str,
     deadline_seconds: float = 4.0,
     acknowledgement_grace: float = 0.2,
 ) -> ControlResult:
@@ -211,7 +212,7 @@ async def execute_in_call_control(
         if (
             packet.connection == expected[0]
             and packet.acknowledgement == expected[1]
-            and packet.source == door.apt_address
+            and packet.source == peer_address
             and packet.destination == source
         ):
             inbox.put_nowait(packet)
@@ -232,7 +233,7 @@ async def execute_in_call_control(
                     acknowledgement=(counter >> 24) & 255,
                     body=body,
                     source=source,
-                    destination=door.apt_address,
+                    destination=peer_address,
                 )
                 dispatched = True
                 await client.send_binary(channel, packet)

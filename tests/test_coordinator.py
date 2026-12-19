@@ -2555,3 +2555,34 @@ def test_a_native_call_answered_elsewhere_is_not_missed_and_notices_once():
     assert not coord._retire_call_outcome(call)
     assert not coord._retire_call_outcome(call)
     assert events == [] and coord._pending_inbound_ring is None
+
+
+async def test_new_invitation_replaces_an_older_native_call_before_answering():
+    coord = _make_coordinator(with_client=True)
+    old = MagicMock(_inbound=True, active=True, ring_identity=("SB100001", 1))
+    fresh = MagicMock(_inbound=True, active=True, ring_identity=("SB100001", 2))
+    fresh.answer_inbound = AsyncMock(return_value=True)
+    coord._video_session = old
+    coord._pending_inbound_ring = "SB100001"
+    coord._pending_ring_ts = 2
+
+    async def adopt(*args):
+        coord._video_session = fresh
+
+    coord.async_start_inbound_video = AsyncMock(side_effect=adopt)
+    assert await coord.async_answer_inbound()
+    coord.async_start_inbound_video.assert_awaited_once_with("SB100001", 2)
+    fresh.answer_inbound.assert_awaited_once()
+    old.answer_inbound.assert_not_called()
+
+
+async def test_an_ended_native_invitation_is_not_started_again_as_a_new_call():
+    coord = _make_coordinator(with_client=True)
+    coord._video_session = MagicMock(_inbound=True, active=False, ring_identity=("SB100001", 42))
+    coord._pending_inbound_ring = "SB100001"
+    coord._pending_ring_ts = 42
+    coord.async_start_inbound_video = AsyncMock()
+    assert await coord.async_answer_inbound() is False
+    with pytest.raises(Exception):
+        await coord.async_ensure_video()
+    coord.async_start_inbound_video.assert_not_awaited()

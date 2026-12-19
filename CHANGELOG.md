@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0b12
+
+- Keep the established call peer separate from the physical door target in native control packets and acknowledgment matching.
+- Prefer the current invitation when another native call is ending, and yield a reused manual-call connection id to a new ring without sending FIN.
+
 ## 2.0.0b11
 
 - Honor matched device RELEASE/FIN for incoming and manual calls, notify once, acknowledge with the correct connection role and clean up even when the ACK cannot be sent.

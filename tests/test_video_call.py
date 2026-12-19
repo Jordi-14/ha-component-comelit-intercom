@@ -2753,3 +2753,83 @@ async def test_native_stop_uses_answer_acceptance_even_before_audio_handle_arriv
     await session.stop(reason="door-only answer finished")
     assert session._hangup_inbound.await_count == int(answered)
     session._cleanup.assert_awaited_once()
+
+
+async def test_native_control_uses_observed_call_peer_not_the_entrance_address():
+    from custom_components.comelit_intercom.ctp import build_ctp_packet
+    from custom_components.comelit_intercom.models import DeviceConfig, Door
+
+    client = MagicMock()
+    session = VideoCallSession(client, DeviceConfig(apt_address="SB000001", apt_subaddress=7))
+    session._active = session._inbound = True
+    frame = build_ctp_packet(
+        flags=0,
+        connection=b"\x34\x12",
+        sequence=1,
+        acknowledgement=2,
+        body=b"",
+        source="SB000001",
+        destination="SB0000017",
+    )
+    session._note_peer_frame(frame)
+    target = Door(0, 0, "Exterior", "SB100001", 1)
+    with patch("custom_components.comelit_intercom.video_call.execute_in_call_control", new=AsyncMock()) as run:
+        await session.async_open_door_in_call(target)
+    assert run.call_args.kwargs["peer_address"] == "SB000001"
+    assert run.call_args.args[3] is target
+
+
+def test_own_call_yields_a_reused_connection_to_an_incoming_invitation_without_fin():
+    from custom_components.comelit_intercom.ctp import build_ctp_packet, encode_logaddr
+    from custom_components.comelit_intercom.models import DeviceConfig
+
+    callback = MagicMock()
+    session = VideoCallSession(MagicMock(), DeviceConfig(apt_address="SB000001", apt_subaddress=7), on_release=callback)
+    session._active = True
+    session._call_counter = 0x44011234
+    body = (
+        b"\x00\x01"
+        + encode_logaddr("SB100001")
+        + encode_logaddr("SB000001")
+        + bytes(6)
+        + encode_logaddr("SB100001")
+        + b"PP"
+    )
+    invite = build_ctp_packet(
+        flags=0xC0,
+        connection=b"\xb4\x12",
+        sequence=0,
+        acknowledgement=0,
+        body=body,
+        source="SB000001",
+        destination="SB0000017",
+    )
+    session._forward_ring = MagicMock()
+    assert session._yield_reused_connection_to_ring(invite)
+    assert not session.active
+    session._forward_ring.assert_called_once_with(invite)
+    callback.assert_called_once_with(0)
+    session._client.send_binary.assert_not_called()
+
+
+async def test_device_release_ack_returns_to_the_observed_call_peer():
+    from custom_components.comelit_intercom.ctp import build_ctp_packet, parse_ctp_packet
+
+    client = MagicMock(send_binary=AsyncMock())
+    session = VideoCallSession(client, MagicMock(), on_release=MagicMock())
+    session._active = session._inbound = True
+    session._call_counter = 0x44011234
+    release = build_ctp_packet(
+        flags=0x60,
+        connection=b"\xb4\x12",
+        sequence=2,
+        acknowledgement=3,
+        body=b"\x00\x0e\x00",
+        source="SB000001",
+        destination="SB0000017",
+    )
+    session._note_peer_frame(release)
+    assert await session._handle_device_release(client, MagicMock(), release, "SB0000017", "SB100001")
+    reply = parse_ctp_packet(client.send_binary.call_args.args[1])
+    assert reply.destination == "SB000001"
+    assert reply.source == "SB0000017"

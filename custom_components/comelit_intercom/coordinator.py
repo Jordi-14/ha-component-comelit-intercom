@@ -1651,7 +1651,11 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         if (
             pending is not None
             and ring_ts is not None
-            and (self._video_session is None or not self._video_session._inbound)
+            and (
+                self._video_session is None
+                or not self._video_session._inbound
+                or self._video_session.ring_identity != (pending, ring_ts)
+            )
         ):
             if entrance_address is not None and entrance_address != pending:
                 raise VideoCallError(translation_domain=DOMAIN, translation_key="entrance_busy")
@@ -1661,6 +1665,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             return False
         existing = self._video_session
         if existing is not None:
+            if not existing.active:
+                raise VideoCallError(translation_domain=DOMAIN, translation_key="incoming_session_unavailable")
             requested = entrance_address or (self._config.caller_address if self._config else "")
             active_target = getattr(existing, "entrance_address", None)
             if isinstance(active_target, str) and active_target and requested and active_target != requested:
@@ -2015,7 +2021,13 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             pass
         pending = self._pending_inbound_ring
         ring_ts = self._pending_ring_ts
-        if self._video_session is None or (pending is not None and not self._video_session._inbound):
+        current = self._video_session
+        needs_native = (
+            pending is not None
+            and ring_ts is not None
+            and (current is None or not current._inbound or current.ring_identity != (pending, ring_ts))
+        )
+        if current is None or needs_native:
             if pending is not None and ring_ts is not None:
                 await self.async_start_inbound_video(pending, ring_ts)
             else:

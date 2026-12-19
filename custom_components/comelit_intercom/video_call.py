@@ -17,7 +17,7 @@ from .channels import Channel, ChannelType
 from .client import IconaBridgeClient
 from .const import DEFAULT_PROTOCOL_PROFILE, DEFAULT_VIDEO_QUALITY, DOMAIN, VIDEO_QUALITY_PROFILES
 from .control import ControlResult, execute_in_call_control
-from .ctp import parse_ctp_packet
+from .ctp import OP_INVITE, parse_ctp_packet, parse_invite
 from .ctpp import ctpp_init_sequence
 from .exceptions import VideoCallError
 from .models import DeviceConfig, Door
@@ -100,6 +100,7 @@ class VideoCallSession:
     release_cause: int | None = None
     outcome_noticed = False
     _answer_accepted = False
+    _call_peer_address = ""
 
     # Channel names opened by start() — cleaned up on stop without
     # disconnecting the shared client.
@@ -749,7 +750,15 @@ class VideoCallSession:
         if not self._active or not self._inbound or channel is None:
             raise VideoCallError("The incoming call ended before the door command")
         source = f"{self._config.apt_address}{self._config.apt_subaddress}"
-        return await execute_in_call_control(self._client, channel, source, door, self._next_counter, self._ctpp_lock)
+        return await execute_in_call_control(
+            self._client,
+            channel,
+            source,
+            door,
+            self._next_counter,
+            self._ctpp_lock,
+            peer_address=self._call_peer_address or self._config.apt_address,
+        )
 
     async def stop(self, reason: str = "user request") -> None:
         """Stop the video session and clean up."""
@@ -1000,6 +1009,8 @@ class VideoCallSession:
                         ack=resp[5],
                         opcode=int.from_bytes(resp[8:10], "big") if len(resp) >= 10 else -1,
                     )
+                if self._yield_reused_connection_to_ring(resp):
+                    return
                 self._note_peer_frame(resp)
                 msg_type = struct.unpack_from("<H", resp, 0)[0]
                 action = struct.unpack_from(">H", resp, 6)[0] if len(resp) >= 8 else 0
@@ -1701,7 +1712,9 @@ class VideoCallSession:
         self.release_cause = cause
         self._active = False
         try:
-            await client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance_addr, ack_ts))
+            await client.send_binary(
+                ctpp, encode_call_response_ack(our_addr, self._call_peer_address or entrance_addr, ack_ts)
+            )
         finally:
             if first:
                 _LOGGER.info("Call released by the device (cause %d)", cause)
@@ -1710,8 +1723,33 @@ class VideoCallSession:
                     self._on_release(cause)
         return True
 
+    def _yield_reused_connection_to_ring(self, data: bytes) -> bool:
+        """A new invitation can displace our own call's id; never FIN it."""
+        if self._inbound or not self._same_call_connection(data, self._call_counter):
+            return False
+        try:
+            packet = parse_ctp_packet(data)
+        except ValueError:
+            return False
+        if not packet.is_syn or packet.opcode != OP_INVITE:
+            return False
+        try:
+            _, destination, _, _ = parse_invite(packet.body)
+        except ValueError:
+            return False
+        if destination not in (self._config.apt_address, f"{self._config.apt_address}{self._config.apt_subaddress}"):
+            return False
+        self._active = False
+        self._release_noticed = True
+        self._forward_ring(data)
+        if self._on_release:
+            self._on_release(0)
+        return True
+
     def _note_peer_frame(self, data: bytes) -> None:
         """Track the device's sequence on the ring's connection (for our ack byte)."""
+        with contextlib.suppress(ValueError):
+            self._call_peer_address = parse_ctp_packet(data).source
         # DATA / DATA+FIN only (a SYN is a new ring on another connection),
         # and only frames that carry data consume a sequence number.
         if len(data) >= 8 and data[1] == 0x18 and data[0] in (0x40, 0x60) and struct.unpack_from(">H", data, 6)[0]:
