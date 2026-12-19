@@ -126,3 +126,14 @@ test('a new ring in the same HA update as old-call idle retains its Answer state
  s.hass.states['camera.intercom'].state='idle';s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};
  s.card.hass=s.hass;assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');assert.equal(s.track.stopped,true);
 });
+
+test('dismissing an unanswered native view closes local media without rejecting the visitor',async()=>{
+ const s=setup();s.card._state='ringing';await s.card._view();await s.card._dismiss();
+ assert.equal(s.card._pc,null);assert.equal(s.calls.length,1);assert.equal(s.calls[0][2].entity_id,'button.start');
+ assert.match(s.card._status,/other stations can still answer/);
+});
+
+test('leaving an unanswered native view preserves the invitation for other stations',async()=>{
+ const s=setup();s.card._state='ringing';await s.card._view();s.card._leave();
+ assert.equal(s.card._pc,null);assert.equal(s.calls.length,1);assert.equal(s.calls[0][2].entity_id,'button.start');
+});

@@ -74,7 +74,7 @@ class ComelitDoorbellCard extends HTMLElement {
   }
 
   _leave() {
-    const active = this._participating();
+    const active = this._participating() && this._state !== "ringing";
     this._finishLocal("Idle", "idle");
     if (active) this._callStop().catch(() => {});
   }
@@ -169,7 +169,9 @@ class ComelitDoorbellCard extends HTMLElement {
   }
 
   async _dismiss() {
-    this._finishLocal("Ending session…", "idle");
+    const passiveRing = this._state === "ringing";
+    this._finishLocal(passiveRing ? "Dismissed here — other stations can still answer" : "Ending session…", "idle");
+    if (passiveRing) return;
     try { await this._callStop(); this._setStatus("Session ended"); }
     catch (error) { this._setStatus(`Stop failed: ${error.message}`); }
   }
@@ -523,6 +525,7 @@ class ComelitDoorbellCard extends HTMLElement {
     if (!state) return;
     const negotiating = this._busy || this._starting || (this._pc && ["new", "connecting"].includes(this._pc.connectionState));
     state.textContent = negotiating ? "Connecting" : ({answered:"In conversation", viewing:"Viewing", ringing:"Incoming call", ended:"Ended", failed:"Failed", idle:"Idle"}[this._state] || this._state);
+    root.getElementById("stop-btn").textContent = this._state === "ringing" ? "Dismiss here" : "End call / Stop video";
     const talk = root.getElementById("answer-btn");
     talk.textContent = this._state === "ringing" ? "Answer call" : "Talk to entrance";
     talk.disabled = this._busy || this._state === "answered";

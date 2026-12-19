@@ -95,6 +95,7 @@ class ComelitStartVideoButton(ComelitEntity, ButtonEntity):
         if not self.coordinator.device_config:
             return
         t0 = time.monotonic()
+        user_stop_generation = self.coordinator._user_stop_generation
         _LOGGER.debug("Starting intercom video (user action)")
         try:
             if self.coordinator.inbound_ring_pending:
@@ -104,7 +105,10 @@ class ComelitStartVideoButton(ComelitEntity, ButtonEntity):
                 try:
                     await self.coordinator.async_start_video(by_user=True)
                 except Exception:
-                    if not self.coordinator.inbound_ring_pending:
+                    if (
+                        not self.coordinator.inbound_ring_pending
+                        or self.coordinator._user_stop_generation != user_stop_generation
+                    ):
                         raise
                     await self.coordinator.async_ensure_video(enable_audio=False)
             _LOGGER.debug("Video ready in %.1fs", time.monotonic() - t0)
