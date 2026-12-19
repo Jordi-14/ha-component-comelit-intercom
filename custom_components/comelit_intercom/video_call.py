@@ -764,7 +764,7 @@ class VideoCallSession:
             if self._active and self._outbound_device_rtpc is not None:
                 async with asyncio.timeout(3):
                     await self._hangup_outbound()
-            elif self._active and self._inbound and self._device_rtpc_req_id:
+            elif self._active and self._inbound and self.answered:
                 async with asyncio.timeout(3):
                     await self._hangup_inbound()
         except Exception:

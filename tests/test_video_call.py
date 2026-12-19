@@ -2739,3 +2739,17 @@ async def test_stale_release_on_another_connection_cannot_end_the_call():
     )
     assert not handled and session.active
     session._on_release.assert_not_called()
+
+
+@pytest.mark.parametrize("answered", [False, True])
+async def test_native_stop_uses_answer_acceptance_even_before_audio_handle_arrives(answered):
+    session = VideoCallSession(MagicMock(), MagicMock())
+    session._active = True
+    session._inbound = True
+    session._device_rtpc_req_id = 0
+    session._answer_accepted = answered
+    session._hangup_inbound = AsyncMock()
+    session._cleanup = AsyncMock()
+    await session.stop(reason="door-only answer finished")
+    assert session._hangup_inbound.await_count == int(answered)
+    session._cleanup.assert_awaited_once()
