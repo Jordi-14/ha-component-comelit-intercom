@@ -2833,3 +2833,43 @@ async def test_device_release_ack_returns_to_the_observed_call_peer():
     reply = parse_ctp_packet(client.send_binary.call_args.args[1])
     assert reply.destination == "SB000001"
     assert reply.source == "SB0000017"
+
+
+async def test_active_call_ack_uses_its_observed_peer_endpoint():
+    from custom_components.comelit_intercom.ctp import build_ctp_packet, parse_ctp_packet
+
+    client = MagicMock(send_binary=AsyncMock())
+    session = VideoCallSession(client, MagicMock())
+    session._call_counter = 0x44011234
+    keepalive = build_ctp_packet(
+        flags=0x40,
+        connection=b"\xb4\x12",
+        sequence=2,
+        acknowledgement=3,
+        body=b"",
+        source="SB000001",
+        destination="SB0000017",
+    )
+    session._note_peer_frame(keepalive)
+    await session._ack_active_message(client, MagicMock(), "SB0000017", "SB100001", keepalive)
+    reply = parse_ctp_packet(client.send_binary.call_args.args[1])
+    assert reply.destination == "SB000001"
+
+
+def test_echoed_local_address_does_not_replace_the_call_peer():
+    from custom_components.comelit_intercom.ctp import build_ctp_packet
+    from custom_components.comelit_intercom.models import DeviceConfig
+
+    session = VideoCallSession(MagicMock(), DeviceConfig(apt_address="SB000001", apt_subaddress=7))
+    session._call_peer_address = "SB100001"
+    echo = build_ctp_packet(
+        flags=0,
+        connection=b"\x34\x12",
+        sequence=1,
+        acknowledgement=2,
+        body=b"",
+        source="SB0000017",
+        destination="SB100001",
+    )
+    session._note_peer_frame(echo)
+    assert session._call_peer_address == "SB100001"

@@ -183,3 +183,20 @@ async def test_manual_call_is_released_before_a_separate_door_transaction():
     owner._async_stop_video_locked.assert_awaited_once_with(
         restore_listener=True, reason="manual view ended for door control"
     )
+
+
+async def test_actuator_keeps_its_addressed_transaction_instead_of_using_native_peer_scope():
+    owner = coordinator()
+    target = door(True)
+    session = owner._video_session = MagicMock(active=True, _inbound=True, entrance_address=target.apt_address)
+    owner._async_stop_video_locked = AsyncMock()
+    result = ControlResult(ControlStatus.ACCEPTED, target.apt_address, target.output_index, target.module_index, True)
+    with patch(
+        "custom_components.comelit_intercom.coordinator.execute_control", new=AsyncMock(return_value=result)
+    ) as run:
+        await owner.async_open_door(target)
+    session.async_open_door_in_call.assert_not_called()
+    run.assert_awaited_once_with(owner._client, owner._client.get_channel.return_value, "SB0000011", target)
+    owner._async_stop_video_locked.assert_awaited_once_with(
+        restore_listener=True, reason="native view ended for actuator control"
+    )

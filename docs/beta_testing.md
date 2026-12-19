@@ -111,7 +111,9 @@ without restoring source audio. The final implementation honors that hangup.
 An entrance control during an owned native call uses DATA on that call's
 connection. A conflicting manual view is ended before a standalone control,
 so opening a door can end that manual conversation; use Talk again afterwards.
-A matching protocol acknowledgment does not prove a mechanical latch position.
+Actuators retain their own addressed transactions and original module/output;
+a conflicting call is ended first. A matching protocol acknowledgment does not
+prove a mechanical latch position.
 No acknowledgment produces an explicit uncertain outcome and no automatic retry.
 
 ## Clips

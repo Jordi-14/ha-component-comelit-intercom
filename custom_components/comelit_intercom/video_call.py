@@ -453,6 +453,7 @@ class VideoCallSession:
             if not isinstance(entrance_addr, str) or not entrance_addr:
                 raise VideoCallError(translation_domain=DOMAIN, translation_key="video_no_entrance")
             self._outbound_entrance = entrance_addr
+            self._call_peer_address = self._config.apt_address if self._inbound else entrance_addr
 
             # Step 1: Open CTPP + CSPB channels (PCAP shows both are needed).
             # CRITICAL: Use ChannelType.UAUT (type=7) for ALL channels — the real
@@ -747,6 +748,8 @@ class VideoCallSession:
     async def async_open_door_in_call(self, door: Door) -> ControlResult:
         """Release a target on this owned incoming call without opening a competitor."""
         channel = self._client.get_channel("CTPP")
+        if door.is_actuator:
+            raise VideoCallError("Actuator controls require their own addressed transaction")
         if not self._active or not self._inbound or channel is None:
             raise VideoCallError("The incoming call ended before the door command")
         source = f"{self._config.apt_address}{self._config.apt_subaddress}"
@@ -1039,7 +1042,9 @@ class VideoCallSession:
                     # other device-initiated messages) use the call's ACK regime.
                     async with self._ctpp_lock:
                         ack_ts = self._monitor_ack_timestamp(resp)
-                        await client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance_addr, ack_ts))
+                        await client.send_binary(
+                            ctpp, encode_call_response_ack(our_addr, self._call_peer_address or entrance_addr, ack_ts)
+                        )
                         call_counter = self._call_counter
                     _LOGGER.debug("CTPP monitor: ACKed 0x1860/0x%04X", action)
                     if action == 0x0001:  # IN_ALERTING — a ring arrived mid-call
@@ -1131,7 +1136,10 @@ class VideoCallSession:
             return self._call_counter
         async with self._ctpp_lock:
             await client.send_binary(
-                ctpp, encode_call_response_ack(our_addr, entrance_addr, self._monitor_ack_timestamp(data))
+                ctpp,
+                encode_call_response_ack(
+                    our_addr, self._call_peer_address or entrance_addr, self._monitor_ack_timestamp(data)
+                ),
             )
         return self._call_counter
 
@@ -1467,6 +1475,7 @@ class VideoCallSession:
         self._inbound = True
         self.ring_identity = (entrance_addr, ring_ts)
         self._outbound_entrance = entrance_addr
+        self._call_peer_address = self._config.apt_address if self._inbound else entrance_addr
         self._registration_ack_ts = renewal_ack_ts
         client = self._client
         opening: list[asyncio.Task[Channel]] = []
@@ -1749,7 +1758,10 @@ class VideoCallSession:
     def _note_peer_frame(self, data: bytes) -> None:
         """Track the device's sequence on the ring's connection (for our ack byte)."""
         with contextlib.suppress(ValueError):
-            self._call_peer_address = parse_ctp_packet(data).source
+            peer = parse_ctp_packet(data).source
+            local = f"{self._config.apt_address}{self._config.apt_subaddress}"
+            if peer and peer != local:
+                self._call_peer_address = peer
         # DATA / DATA+FIN only (a SYN is a new ring on another connection),
         # and only frames that carry data consume a sequence number.
         if len(data) >= 8 and data[1] == 0x18 and data[0] in (0x40, 0x60) and struct.unpack_from(">H", data, 6)[0]:

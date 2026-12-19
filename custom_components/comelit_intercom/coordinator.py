@@ -1414,7 +1414,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             source = f"{self._config.apt_address}{self._config.apt_subaddress}"
             session = self._video_session
             owned_target = session is not None and session.active and session.entrance_address == door.apt_address
-            if owned_target and session is not None and session._inbound:
+            if owned_target and session is not None and session._inbound and not door.is_actuator:
                 result = await session.async_open_door_in_call(door)
             else:
                 if owned_target:
@@ -1422,9 +1422,12 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                     # call, and does not reliably execute an in-call open in
                     # that mode. Release it first, as the Comelit app does.
                     self.request_video_stop(by_user=False)
-                    await self._async_stop_video_locked(
-                        restore_listener=True, reason="manual view ended for door control"
+                    reason = (
+                        "native view ended for actuator control"
+                        if session is not None and session._inbound
+                        else "manual view ended for door control"
                     )
+                    await self._async_stop_video_locked(restore_listener=True, reason=reason)
                     channel = self._client.get_channel("CTPP")
                     if channel is None:
                         raise RuntimeError("Registration unavailable after ending the manual view")

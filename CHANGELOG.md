@@ -3,6 +3,7 @@
 ## 2.0.0b12
 
 - Keep the established call peer separate from the physical door target in native control packets and acknowledgment matching.
+- Keep actuator commands in their addressed transactions with their original module/output, ending a conflicting view first.
 - Prefer the current invitation when another native call is ending, and yield a reused manual-call connection id to a new ring without sending FIN.
 
 ## 2.0.0b11
