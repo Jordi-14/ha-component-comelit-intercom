@@ -184,6 +184,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
     _video_reopen_after = 0.0
     _pending_ring_ts: int | None = None
     _starting_video_session: VideoCallSession | None = None
+    _video_wait_interrupt: asyncio.Event | None = None
     shared_panel_mode = False
     ring_video = True
     _shutting_down = False
@@ -1541,7 +1542,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 # waits for the panel's reopening interval.
                 await self._ensure_vip_listener()
                 _LOGGER.info("Waiting %.1fs before reopening manual-view audio", reopen_delay)
-                await asyncio.sleep(reopen_delay)
+                await self._wait_for_manual_reopen(reopen_delay)
                 if self._video_stopped_by_user:
                     raise RuntimeError("Video start cancelled while waiting for the panel")
 
@@ -1790,6 +1791,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self._inbound_answered = False
         self._pending_inbound_ring = entrance_addr
         self._pending_ring_ts = ring_ts
+        self._video_wait_event().set()
         _LOGGER.info("Doorbell ring (entrance=%s ring_ts=0x%08X)", entrance_addr, ring_ts)
         # Fire the ring at once: notifications must not wait ~3+ s for passive
         # video.  The camera stream follows; the image entity refreshes on the
@@ -1833,6 +1835,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self._inbound_answered = False
         self._pending_inbound_ring = entrance_addr
         self._pending_ring_ts = ring_ts
+        self._video_wait_event().set()
         # Video is already flowing, so a warm frame makes the snapshot free.
         session = self._video_session
         if session is not None and session.rtp_receiver is not None:
@@ -2112,6 +2115,21 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """Return True if the user explicitly stopped video (not CALL_END)."""
         return self._video_stopped_by_user
 
+    def _video_wait_event(self) -> asyncio.Event:
+        if self._video_wait_interrupt is None:
+            self._video_wait_interrupt = asyncio.Event()
+        return self._video_wait_interrupt
+
+    async def _wait_for_manual_reopen(self, delay: float) -> None:
+        """Wake immediately for a real ring or Stop while the panel is settling."""
+        event = self._video_wait_event()
+        if self._video_stopped_by_user or self.inbound_ring_pending:
+            return
+        event.clear()
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(delay):
+                await event.wait()
+
     def request_video_stop(self, *, by_user: bool = True) -> None:
         """Suppress stale media work; explicit Stop also disarms visitor access."""
         if access := getattr(self, "visitor_access", None):
@@ -2120,6 +2138,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             else:
                 access.cancel_pending()
         self._video_stopped_by_user = True
+        self._video_wait_event().set()
         self._video_stop_generation = getattr(self, "_video_stop_generation", 0) + 1
         recovery = getattr(self, "incoming_recovery", None)
         if recovery is not None:
@@ -2365,7 +2384,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # respect the hardware settling cooldown (the relay needs the call
         # fully torn down before a new call advances it).
         self._last_video_stop_mono = time.monotonic()
-        if session.manual_audio_used is True:
+        if session.manual_audio_used is True or was_answered:
             # Rapid reopen accepted signaling but yielded no audio on the
             # tested MT-6741W; the 20-second interval passed live validation.
             self._video_reopen_after = time.monotonic() + MANUAL_AUDIO_REOPEN_DELAY

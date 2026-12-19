@@ -73,6 +73,7 @@ async def test_manual_audio_reopen_waits_remaining_panel_release_interval():
     with patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=100):
         await coord.async_stop_video()
     assert coord._video_reopen_after == 120
+    coord._wait_for_manual_reopen = AsyncMock()
     new_session = MagicMock()
     new_session.start = AsyncMock()
     with (
@@ -83,7 +84,8 @@ async def test_manual_audio_reopen_waits_remaining_panel_release_interval():
         await coord.async_start_video(by_user=True)
     # First the relay settling cooldown (0.5 s left), then the manual-audio
     # reopen interval (15 s left until 120).
-    assert [call.args[0] for call in sleep.await_args_list] == [0.5, 15]
+    assert [call.args[0] for call in sleep.await_args_list] == [0.5]
+    coord._wait_for_manual_reopen.assert_awaited_once_with(15)
     new_session.start.assert_awaited_once()
 
 
@@ -95,7 +97,7 @@ async def test_stop_cancels_a_manual_open_waiting_for_the_panel():
         patch("custom_components.comelit_intercom.coordinator.asyncio.sleep", new_callable=AsyncMock) as sleep,
         patch("custom_components.comelit_intercom.coordinator.VideoCallSession") as factory,
     ):
-        sleep.side_effect = lambda _: coord.request_video_stop()
+        coord._wait_for_manual_reopen = AsyncMock(side_effect=lambda _: coord.request_video_stop())
         with pytest.raises(RuntimeError, match="cancelled"):
             await coord.async_start_video(by_user=True)
     factory.assert_not_called()
@@ -2406,7 +2408,7 @@ async def test_manual_start_keeps_ring_listener_and_yields_to_ring_during_reopen
 
     with (
         patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=100),
-        patch("custom_components.comelit_intercom.coordinator.asyncio.sleep", side_effect=ring_during_wait),
+        patch.object(coord, "_wait_for_manual_reopen", side_effect=ring_during_wait),
         patch("custom_components.comelit_intercom.coordinator.VideoCallSession") as factory,
         pytest.raises(Exception),
     ):
@@ -2475,3 +2477,25 @@ async def test_ring_snapshot_settles_before_publishing_a_previous_call_picture()
     ):
         await coord._capture_ring_snapshot(session, "SB100001")
     assert coord.last_ring_snapshot == b"fresh-call"
+
+
+@pytest.mark.parametrize("interrupt", ["ring", "stop"])
+async def test_manual_reopen_wait_is_interrupted_immediately(interrupt):
+    coord = _make_coordinator()
+    waiter = asyncio.create_task(coord._wait_for_manual_reopen(60))
+    await asyncio.sleep(0)
+    if interrupt == "ring":
+        coord._on_inbound_ring("SB100001", 42)
+    else:
+        coord.request_video_stop()
+    await asyncio.wait_for(waiter, 0.1)
+
+
+async def test_answered_native_call_sets_the_manual_reopening_interval():
+    coord = _make_coordinator()
+    coord._video_session = MagicMock(manual_audio_used=False, stop=AsyncMock())
+    coord._inbound_answered = True
+    coord._ensure_vip_listener = AsyncMock()
+    with patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=100):
+        await coord.async_stop_video()
+    assert coord._video_reopen_after == 120
