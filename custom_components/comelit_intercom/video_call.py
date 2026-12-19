@@ -1201,8 +1201,8 @@ class VideoCallSession:
         Sequence (from working reference implementation):
         1. ACK CALL_END with transform(device_ts) — PCAP-verified format
         2. CTPP init + ACK pair (resets device-side session state)
-        3. New call_init + codec exchange (reuse existing RTPC channels)
-        4. RTPC_LINK + VIDEO_CONFIG
+        3. New call_init + codec exchange (preserve video; renew audio RTPC)
+        4. Fresh audio RTPC + RTPC_LINK + VIDEO_CONFIG
         5. Wait for device RTPC, ACK its link
         6. Extended initial peer/accept — enable audio on the new call
         7. Replace the microphone sender and drain stale RTSP queues
@@ -1249,7 +1249,14 @@ class VideoCallSession:
         await client.send_binary(ctpp, encode_call_ack(our_addr, entrance_addr, call_counter))
         call_counter = await self._run_codec_exchange(client, ctpp, our_addr, entrance_addr, call_counter)
 
-        # 5. RTPC_LINK + VIDEO_CONFIG (reuse existing RTPC channels)
+        # The panel retires its audio lease at CALL_END. A fresh call needs
+        # a fresh receive channel, even while the old channel remains locally
+        # open. Reusing its handle renewed video but lost source audio on the
+        # 6741W after the first lease (2026-12-19 capture).
+        audio = await self._renew_audio_receive_channel(client)
+        rtpc1_server_id = self._rtpc1_server_id = audio.server_channel_id
+
+        # 5. RTPC_LINK + VIDEO_CONFIG (preserve the watched video channel)
         await client.send_binary(
             ctpp,
             encode_rtpc_link(our_addr, entrance_addr, rtpc1_server_id, call_counter),
@@ -1286,6 +1293,24 @@ class VideoCallSession:
 
         _LOGGER.debug("Re-establish: done, counter=0x%08X", call_counter)
         return call_counter
+
+    async def _renew_audio_receive_channel(self, client: IconaBridgeClient) -> Channel:
+        """Retire the old audio lease and route both transports to its replacement."""
+        await client.close_media_channel("RTPC")
+        audio = await client.open_channel("RTPC", ChannelType.UAUT, trailing_byte=1)
+        receiver = self._rtp_receiver
+        if receiver is not None:
+            receiver.set_audio_req_id(audio.server_channel_id)
+            task, self._tcp_task = self._tcp_task, None
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            video = client.get_channel("RTPC2")
+            if video is not None:
+                self._tcp_task = asyncio.create_task(self._tcp_inbound_media_router(client, audio, video, receiver))
+        self._note("audio_channel_renewed", audio_handle=audio.server_channel_id)
+        return audio
 
     async def _send_initial_acceptance(self, ctpp: Channel, our_addr: str, entrance: str, counter: int) -> int:
         """Keep the selector/6701W ZERO out of the 6741W manual-audio flow."""

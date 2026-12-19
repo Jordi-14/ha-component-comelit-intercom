@@ -29,6 +29,7 @@ class ComelitDoorbellCard extends HTMLElement {
     this._observedActive = false;
     this._callStartedAt = null;
     this._health = null;
+    this._audioStalled = false;
     this._status = "Idle";
     this.attachShadow({ mode: "open" });
   }
@@ -161,6 +162,7 @@ class ComelitDoorbellCard extends HTMLElement {
     this._teardownWebrtc();
     this._observedActive = false;
     this._callStartedAt = null;
+    this._audioStalled = false;
     this._state = state;
     this._setStatus(message);
     this._updateView();
@@ -220,6 +222,12 @@ class ComelitDoorbellCard extends HTMLElement {
         if (this._health?.session_active && this._participating()) this._observedActive = true;
         else if (this._observedActive) this._finishLocal("Call ended by intercom", "ended");
       }
+      const missingAudio = this._state === "answered" && this._callStartedAt && Date.now() - this._callStartedAt > 15000 && this._health?.audio_packets === 0;
+      if (operation === this._operationGeneration) this._audioStalled = !!this._health?.session_active && (this._health.audio_age > 10 || !!missingAudio);
+      if (operation === this._operationGeneration && this._audioStalled) {
+        if (this._state === "answered") this._setMicEnabled(false);
+        this._setStatus("Entrance audio stalled. Microphone muted; use End or Reset to reconnect.");
+      } else if (this._status.startsWith("Entrance audio stalled")) this._setStatus("");
       this._updateView();
     } catch (error) {
       this._health = null;
@@ -480,14 +488,14 @@ class ComelitDoorbellCard extends HTMLElement {
     this._updateMicChip();
   }
   _micEnabled() { return !!this._micStream?.getAudioTracks().some((track) => track.enabled); }
-  _toggleMic() { if (this._state === "answered" && this._micAvailable) this._setMicEnabled(!this._micWanted); }
+  _toggleMic() { if (this._state === "answered" && this._micAvailable && !this._audioStalled) this._setMicEnabled(!this._micWanted); }
   _updateMicChip() {
     const chip = this.shadowRoot.getElementById("mic-chip");
     if (!chip) return;
     chip.textContent = this._micEnabled() ? "Mute my mic" : "Unmute my mic";
-    chip.disabled = this._state !== "answered" || !this._micAvailable;
+    chip.disabled = this._state !== "answered" || !this._micAvailable || this._audioStalled;
     chip.setAttribute("aria-pressed", String(this._micEnabled()));
-    chip.title = this._micAvailable ? "Control what you send to the entrance" : this._micError;
+    chip.title = this._audioStalled ? "Source audio stalled — End or Reset to reconnect" : this._micAvailable ? "Control what you send to the entrance" : this._micError;
   }
   _playVideo(video) {
     const generation = this._connectionGeneration;

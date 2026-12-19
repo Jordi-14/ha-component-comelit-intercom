@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0b10
+
+- Open a fresh audio receive channel on call renewal, update its UDP handle and replace its TCP reader while preserving the watched video channel.
+- Surface stalled source audio in the console and mute conversation transmission until the user ends or resets it.
+- Add channel-renewal and stalled-audio regressions.
+
 ## 2.0.0b9
 
 - Replace the answer station with a large intercom console: live view, on-demand Talk/Answer, End, independent microphone/playback mute and explicitly mapped door controls.

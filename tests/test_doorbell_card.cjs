@@ -108,3 +108,15 @@ test('blocked browser playback provides an explicit user gesture recovery contro
  assert.equal(s.card._playbackBlocked,true);assert.equal(s.node('speaker-btn').textContent,'Enable entrance sound');
  s.node('stream').play=async()=>{};s.card._toggleSpeaker();await Promise.resolve();assert.equal(s.card._playbackBlocked,false);assert.equal(s.node('stream').muted,false);
 });
+
+test('stalled source audio is visible and mutes a conversation microphone',async()=>{
+ const s=setup();await s.card._answer();s.card._connected=true;
+ s.hass.callWS=async()=>({response:{session_active:true,connected:true,video_age:0.1,audio_age:15,microphone_frames:100}});
+ await s.card._pollHealth();assert.equal(s.track.enabled,false);assert.match(s.card._status,/Entrance audio stalled/);
+});
+
+test('an accepted call that never receives source audio also exposes the failure',async()=>{
+ const s=setup();await s.card._answer();s.card._connected=true;s.card._callStartedAt=Date.now()-20000;
+ s.hass.callWS=async()=>({response:{session_active:true,connected:true,video_age:0.1,audio_age:null,audio_packets:0,microphone_frames:100}});
+ await s.card._pollHealth();assert.equal(s.track.enabled,false);assert.match(s.card._status,/Entrance audio stalled/);
+});

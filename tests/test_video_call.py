@@ -746,6 +746,8 @@ class TestInlineReestablish:
         mock_client = MagicMock()
         mock_client.read_response = mock_read_response
         mock_client.send_binary = AsyncMock(side_effect=lambda ch, data: sent_data.append(data))
+        mock_client.close_media_channel = AsyncMock()
+        mock_client.open_channel = AsyncMock(return_value=MagicMock(server_channel_id=rtpc1_server_id))
 
         # register_placeholder_channel must return a channel with an open_event
         placeholder = MagicMock()
@@ -2696,3 +2698,31 @@ async def test_device_release_marks_call_inactive_before_callback_and_skips_seco
     await session.stop(reason="device released")
     session._hangup_inbound.assert_not_awaited()
     session._cleanup.assert_awaited_once()
+
+
+async def test_audio_renewal_uses_new_receive_handle_without_replacing_video():
+    from custom_components.comelit_intercom.channels import Channel, ChannelType
+
+    client = MagicMock()
+    fresh_audio = Channel("RTPC", ChannelType.UAUT, 2, server_channel_id=0x4567, is_open=True)
+    video = Channel("RTPC2", ChannelType.UAUT, 3, server_channel_id=0x1234, is_open=True)
+    client.close_media_channel = AsyncMock()
+    client.open_channel = AsyncMock(return_value=fresh_audio)
+    client.get_channel.return_value = video
+    receiver = MagicMock()
+    session = VideoCallSession(client, MagicMock())
+    session._rtp_receiver = receiver
+    old_reader = asyncio.create_task(asyncio.sleep(100))
+    session._tcp_task = old_reader
+    router = AsyncMock()
+    with patch.object(VideoCallSession, "_tcp_inbound_media_router", router):
+        result = await session._renew_audio_receive_channel(client)
+        await asyncio.sleep(0)
+        assert result is fresh_audio
+        assert old_reader.cancelled()
+        receiver.set_audio_req_id.assert_called_once_with(0x4567)
+        client.close_media_channel.assert_awaited_once_with("RTPC")
+        client.open_channel.assert_awaited_once_with("RTPC", ChannelType.UAUT, trailing_byte=1)
+        router.assert_awaited_once_with(client, fresh_audio, video, receiver)
+        receiver.set_media_req_id.assert_not_called()
+        await session._tcp_task
