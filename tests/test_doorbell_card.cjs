@@ -1,127 +1,110 @@
-const { test } = require("node:test");
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const vm = require("node:vm");
-const path = require("node:path");
-
-function deferred() {
-  let resolve;
-  const promise = new Promise((r) => { resolve = r; });
-  return { promise, resolve };
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const path = require('node:path');
+function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
+function setup({capture,deny=false}={}){
+ let Card,requests=0,timerId=0;const audio=[],calls=[],timers=new Map(),nodes=new Map();
+ const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',style:{},disabled:false,attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(){},append(){},play:async()=>{}});return nodes.get(id);};
+ const track={enabled:true,stopped:false,stop(){this.stopped=true;}};
+ const stream={getAudioTracks:()=>[track],getTracks:()=>[track]};
+ const context=vm.createContext({console:{info(){},warn(){}},Date,
+  HTMLElement:class{attachShadow(){this.shadowRoot={getElementById:node};}getBoundingClientRect(){return {width:100,height:100};}},
+  document:{createElement:()=>node('door')},
+  customElements:{get(){},define(k,v){Card=v;}},
+  window:{customCards:[],addEventListener(){},removeEventListener(){}},
+  navigator:{mediaDevices:deny?undefined:{getUserMedia:async()=>{requests++;return capture?capture():stream;}}},
+  RTCRtpSender:{getCapabilities:()=>({codecs:[{mimeType:'audio/opus'},{mimeType:'audio/PCMU'},{mimeType:'audio/PCMA'}]})},
+  RTCPeerConnection:class{
+   addTransceiver(kind,options){const t={kind,options,setCodecPreferences(c){this.codecs=c;}};if(kind!=='video')audio.push(t);return t;}
+   async createOffer(){return {sdp:'v=0\r\n'};}async setLocalDescription(x){this.localDescription=x;}close(){}
+  },MediaStream:class{addTrack(){}},
+  setTimeout:(fn,delay)=>{if(delay===500){fn();return ++timerId;}timers.set(++timerId,fn);return timerId;},clearTimeout:id=>timers.delete(id)
+ });
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../custom_components/comelit_intercom/www/comelit-doorbell-card.js'),'utf8'),context);
+ const card=new Card();card.setConfig({camera_entity:'camera.intercom',doorbell_entity:'event.ring',start_entity:'button.start',answer_entity:'button.answer',stop_entity:'button.stop',doors:[]});
+ const hass={states:{'camera.intercom':{state:'idle'},'event.ring':{state:'unknown',attributes:{}}},callService:async(...a)=>{calls.push(a);},callWS:async()=>({response:{session_active:false,connected:true,video_age:null,audio_age:null}}),connection:{sendMessagePromise:async()=>({}),subscribeMessage:async()=>()=>{}}};
+ card.hass=hass;
+ return {card,hass,track,stream,audio,calls,node,timers,requests:()=>requests};
 }
 
-function setup(getUserMedia) {
-  let Card;
-  const audio = [];
-  const track = { enabled: true, stopped: false, stop() { this.stopped = true; } };
-  const stream = { getAudioTracks: () => [track], getTracks: () => [track] };
-  const context = vm.createContext({
-    console: { info() {}, warn() {} },
-    HTMLElement: class { attachShadow() { this.shadowRoot = { getElementById: () => null }; } },
-    customElements: { get() {}, define(name, value) { Card = value; } },
-    window: { customCards: [] },
-    navigator: { mediaDevices: getUserMedia === null ? undefined : { getUserMedia: getUserMedia || (async () => stream) } },
-    RTCRtpSender: { getCapabilities: () => ({ codecs: [
-      { mimeType: "audio/opus" }, { mimeType: "audio/PCMU" }, { mimeType: "audio/PCMA" },
-    ] }) },
-    RTCPeerConnection: class {
-      addTransceiver(kind, options) {
-        const result = { kind, options, setCodecPreferences(codecs) { this.codecs = codecs; } };
-        if (kind !== "video") audio.push(result);
-        return result;
-      }
-      async createOffer() { return { sdp: "v=0\r\n" }; }
-      async setLocalDescription(offer) { this.localDescription = offer; }
-      close() {}
-    },
-    MediaStream: class {},
-    setTimeout: (fn) => { fn(); return 1; },
-    clearTimeout() {},
-  });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../custom_components/comelit_intercom/www/comelit-doorbell-card.js"), "utf8"), context);
-  const card = new Card();
-  card._config = { camera_entity: "camera.intercom" };
-  card._hass = { connection: {
-    sendMessagePromise: async () => ({}),
-    subscribeMessage: async () => () => {},
-  } };
-  card._state = "ringing";
-  return { card, track, stream, audio };
-}
-
-test("ringing keeps the mic muted and negotiates only G.711, preferring PCMA", async () => {
-  const { card, track, audio } = setup();
-  await card._startWebrtc();
-  assert.equal(track.enabled, false);
-  assert.equal(audio[0].options.direction, "sendrecv");
-  assert.deepEqual(Array.from(audio[0].codecs, (c) => c.mimeType), ["audio/PCMA", "audio/PCMU"]);
+test('idle and HA state updates never request images or microphone access',()=>{
+ const s=setup();for(let i=0;i<20;i++)s.card.hass=s.hass;
+ assert.equal(s.requests(),0);assert.equal(s.calls.length,0);assert.equal(s.node('stream').srcObject,undefined);
+});
+test('view-only never captures microphone and negotiates G711 receive audio',async()=>{
+ const s=setup();await s.card._view();assert.equal(s.requests(),0);
+ assert.equal(s.audio[0].options.direction,'recvonly');assert.deepEqual(Array.from(s.audio[0].codecs,c=>c.mimeType),['audio/PCMA','audio/PCMU']);
+ assert.equal(s.calls[0][2].entity_id,'button.start');assert.equal(s.card._state,'viewing');
+});
+test('Talk works without any preceding ring and enables microphone after acceptance',async()=>{
+ const s=setup();await s.card._answer();assert.equal(s.calls[0][2].entity_id,'button.answer');assert.equal(s.card._state,'answered');assert.equal(s.track.enabled,true);assert.equal(s.requests(),1);
+});
+test('microphone and speaker toggles are independent',async()=>{
+ const s=setup();await s.card._answer();s.card._toggleMic();assert.equal(s.track.enabled,false);
+ s.card._toggleSpeaker();assert.equal(s.node('stream').muted,true);assert.equal(s.track.enabled,false);
+ s.card._toggleMic();assert.equal(s.track.enabled,true);assert.equal(s.node('stream').muted,true);
+});
+test('device ends call: stop microphone, clear video and recover next ring without issuing Stop',async()=>{
+ const s=setup();await s.card._answer();s.hass.states['camera.intercom'].state='streaming';s.card.hass=s.hass;
+ s.hass.states['camera.intercom'].state='idle';s.card.hass=s.hass;
+ assert.equal(s.track.stopped,true);assert.equal(s.card._micWanted,false);assert.equal(s.card._state,'ended');assert.equal(s.card._pc,null);
+ assert.equal(s.calls.length,1);
+ s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};s.card.hass=s.hass;
+ assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');
+});
+test('new ring replaces stale answered state even without an intermediate idle update',async()=>{
+ const s=setup();await s.card._answer();s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};s.card.hass=s.hass;
+ assert.equal(s.card._state,'ringing');assert.equal(s.track.stopped,true);assert.equal(s.requests(),1);
+});
+test('dismiss while microphone permission is pending stops late tracks and prevents signaling',async()=>{
+ const d=deferred(),started=deferred();const s=setup({capture:()=>{started.resolve();return d.promise;}});
+ const answering=s.card._answer();await started.promise;await s.card._dismiss();d.resolve(s.stream);await answering;
+ assert.equal(s.track.stopped,true);assert.equal(s.card._pc,null);assert.equal(s.card._state,'idle');assert.equal(s.card._micWanted,false);
+});
+test('answer rejection never acquires the microphone or displays an answered call',async()=>{
+ const s=setup();s.hass.callService=async()=>{throw new Error('Panel refused');};await s.card._answer();
+ assert.equal(s.requests(),0);assert.equal(s.card._state,'failed');assert.match(s.card._status,/Panel refused/);
+});
+test('plain HTTP accurately reports microphone requirement and remains receive-only',async()=>{
+ const s=setup({deny:true});await s.card._answer();assert.equal(s.audio[0].options.direction,'recvonly');assert.match(s.card._micError,/HTTPS/);assert.equal(s.node('mic-chip').disabled,true);
+});
+test('microphone permission denial keeps entrance audio usable and reports the error',async()=>{
+ const s=setup({capture:async()=>{throw {name:'NotAllowedError'};}});await s.card._answer();assert.equal(s.audio[0].options.direction,'recvonly');assert.match(s.card._micError,/permission denied/);
+});
+test('reconnection preserves a deliberately muted microphone',async()=>{
+ const s=setup();await s.card._answer();s.card._setMicEnabled(false);s.card._teardownWebrtc();await s.card._startWebrtc();assert.equal(s.track.enabled,false);
+});
+test('transport retry budget is bounded instead of creating an endless media-start loop',()=>{
+ const s=setup();s.card._state='viewing';s.card._scheduleRetry();s.card._scheduleRetry();s.card._scheduleRetry();assert.equal(s.card._state,'failed');assert.equal(s.timers.size,0);
+});
+test('health polling only reads status and ends an orphaned microphone session',async()=>{
+ const s=setup();await s.card._answer();s.card._connected=true;s.card._observedActive=true;await s.card._pollHealth();assert.equal(s.card._state,'ended');assert.equal(s.track.stopped,true);assert.equal(s.calls.length,1);
+});
+test('a stale health reply cannot terminate a newer operation',async()=>{
+ const s=setup(),d=deferred();s.card._connected=true;s.card._observedActive=true;s.hass.callWS=()=>d.promise;
+ const pending=s.card._pollHealth();s.card._operationGeneration++;s.card._state='answered';d.resolve({response:{session_active:false}});await pending;assert.equal(s.card._state,'answered');
+});
+test('door controls dispatch the configured lock and actuator separately',async()=>{
+ const s=setup();await s.card._openDoor({name:'Exterior door',entity:'lock.exterior'});await s.card._openDoor({name:'Interior door',entity:'lock.interior'});
+ assert.deepEqual(s.calls.map(c=>[c[0],c[1],c[2].entity_id]),[['lock','open','lock.exterior'],['lock','open','lock.interior']]);
 });
 
-test("answer while permission is pending enables the track when capture completes", async () => {
-  const pending = deferred();
-  const capturing = deferred();
-  const { card, track, stream } = setup(() => { capturing.resolve(); return pending.promise; });
-  const starting = card._startWebrtc();
-  await capturing.promise;
-  await card._answer();
-  pending.resolve(stream);
-  await starting;
-  assert.equal(track.enabled, true);
+test('viewing a native ring keeps Answer semantics and never opens microphone',async()=>{
+ const s=setup();s.card._state='ringing';await s.card._view();assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');assert.equal(s.requests(),0);
 });
 
-test("reconnecting an answered call restores microphone transmission", async () => {
-  const { card, track } = setup();
-  card._state = "answered";
-  card._setMicEnabled(true);
-  await card._startWebrtc();
-  assert.equal(track.enabled, true);
+test('leaving an idle console never stops another viewer or an unanswered unviewed ring',()=>{
+ const s=setup();s.hass.states['camera.intercom'].state='streaming';s.card.hass=s.hass;s.card._leave();assert.equal(s.calls.length,0);
+ s.card._state='ringing';s.card._leave();assert.equal(s.calls.length,0);
+});
+test('leaving a console-owned conversation stops local tracks and requests backend cleanup',async()=>{
+ const s=setup();await s.card._answer();s.card._leave();assert.equal(s.track.stopped,true);assert.equal(s.calls.at(-1)[2].entity_id,'button.stop');
 });
 
-test("reconnecting preserves an intentionally muted microphone", async () => {
-  const { card, track } = setup();
-  card._state = "answered";
-  card._setMicEnabled(false);
-  await card._startWebrtc();
-  assert.equal(track.enabled, false);
-});
-
-test("dismiss during capture stops late tracks and prevents stale signaling", async () => {
-  const pending = deferred();
-  const capturing = deferred();
-  const { card, track, stream } = setup(() => { capturing.resolve(); return pending.promise; });
-  const starting = card._startWebrtc();
-  await capturing.promise;
-  card._teardownWebrtc();
-  pending.resolve(stream);
-  await starting;
-  assert.equal(track.stopped, true);
-  assert.equal(card._pc, null);
-  assert.equal(card._unsub, null);
-});
-
-test("permission denial gives an accurate error while keeping receive audio", async () => {
-  const { card, audio } = setup(async () => { throw { name: "NotAllowedError" }; });
-  await card._startWebrtc();
-  assert.match(card._micError, /permission denied/);
-  assert.equal(audio[0].options.direction, "recvonly");
-});
-
-test("HTTP remains receive-only and explains the HTTPS requirement", async () => {
-  const { card, audio } = setup(null);
-  await card._startWebrtc();
-  assert.match(card._micError, /HTTPS/);
-  assert.equal(audio[0].options.direction, "recvonly");
-});
-
-test("a rejected device answer mutes the mic and presents the service error", async () => {
-  const { card, track } = setup();
-  await card._startWebrtc();
-  card._config.answer_entity = "button.answer";
-  card._hass.callService = async () => { throw new Error("Audio channel timed out"); };
-  let status;
-  card._setStatus = (value) => { status = value; };
-  await card._answer();
-  assert.equal(card._state, "ringing");
-  assert.equal(track.enabled, false);
-  assert.match(status, /Audio channel timed out/);
+test('blocked browser playback provides an explicit user gesture recovery control',async()=>{
+ const s=setup();s.node('stream').play=async()=>{throw new Error('NotAllowedError');};s.card._playVideo(s.node('stream'));await Promise.resolve();await Promise.resolve();
+ assert.equal(s.card._playbackBlocked,true);assert.equal(s.node('speaker-btn').textContent,'Enable entrance sound');
+ s.node('stream').play=async()=>{};s.card._toggleSpeaker();await Promise.resolve();assert.equal(s.card._playbackBlocked,false);assert.equal(s.node('stream').muted,false);
 });

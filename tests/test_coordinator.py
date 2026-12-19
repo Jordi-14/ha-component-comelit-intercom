@@ -2288,3 +2288,69 @@ async def test_stalled_native_call_never_recovers_as_an_outbound_call():
     await coord._auto_restart_video()
     coord.async_start_video.assert_not_awaited()
     coord.async_stop_video.assert_awaited_once()
+
+
+async def test_stop_without_media_still_repairs_ring_listener():
+    coord = _make_coordinator(with_client=True)
+    coord._video_session = None
+    coord._ensure_vip_listener = AsyncMock()
+    await coord.async_stop_video()
+    coord._ensure_vip_listener.assert_awaited_once()
+
+
+async def test_device_release_restores_listener_under_lifecycle_lock_and_resets_answer_state():
+    coord = _make_coordinator(with_client=True)
+    session = MagicMock(active=False, manual_audio_used=False)
+    session.stop = AsyncMock()
+    coord._video_session = session
+    coord._inbound_answered = True
+
+    repairs = []
+
+    async def restore():
+        repairs.append(coord._video_start_lock.locked())
+        assert coord._video_session is None
+
+    coord._ensure_vip_listener = AsyncMock(side_effect=restore)
+    await coord._stop_after_release(session)
+    session.stop.assert_awaited_once_with(reason="device released")
+    assert coord._inbound_answered is False
+    assert repairs[0] is True
+    assert coord._video_session is None
+
+
+async def test_rtsp_is_marked_not_ready_before_slow_stop_callbacks():
+    coord = _make_coordinator(with_client=True)
+    session = MagicMock(manual_audio_used=False)
+    session.stop = AsyncMock()
+    coord._video_session = session
+    coord._rtsp_server = MagicMock()
+
+    async def callback():
+        coord._rtsp_server.mark_not_ready.assert_called()
+
+    coord._on_stop_video = [callback]
+    await coord._async_stop_video_locked(reason="device released")
+
+
+async def test_stop_without_media_clears_an_unanswered_ring_and_answer_flag():
+    coord = _make_coordinator()
+    coord._pending_inbound_ring = "SB100001"
+    coord._pending_ring_ts = 42
+    coord._inbound_answered = True
+    coord._ensure_vip_listener = AsyncMock()
+    await coord.async_stop_video()
+    assert coord._pending_inbound_ring is None
+    assert coord._pending_ring_ts is None
+    assert not coord._inbound_answered
+
+
+def test_idle_notification_retires_stale_pending_ring():
+    coord = _make_coordinator()
+    coord._pending_inbound_ring = "SB100001"
+    coord._pending_ring_ts = 42
+    coord._last_ring_mono = 1
+    with patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=100):
+        coord._on_call_idle(["SB100001"])
+    assert coord._pending_inbound_ring is None
+    assert coord._pending_ring_ts is None

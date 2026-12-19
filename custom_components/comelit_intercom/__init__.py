@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -158,6 +159,46 @@ async def _async_handle_visitor_access(hass: HomeAssistant, call: ServiceCall) -
     )
 
 
+SESSION_SCHEMA = vol.Schema({vol.Optional("config_entry_id"): cv.string})
+
+
+async def _async_handle_session_status(hass: HomeAssistant, call: ServiceCall) -> ServiceResponse:
+    """Read transport health without requesting media or touching the panel."""
+    coordinator = _service_target_entries(hass, call.data.get("config_entry_id"))[0].runtime_data
+    session = coordinator.video_session
+    receiver = session.rtp_receiver if session else None
+    now = time.monotonic()
+
+    def age(timestamp: float | None) -> float | None:
+        return round(max(0, now - timestamp), 1) if timestamp is not None else None
+
+    return {
+        "connected": bool(coordinator._client and coordinator._client.connected),
+        "session_active": bool(session and session.active),
+        "answered": coordinator._inbound_answered,
+        "ring_pending": coordinator.inbound_ring_pending,
+        "listener_active": bool(coordinator._vip_listener and coordinator._vip_listener.is_running),
+        "video_age": age(receiver.last_video_packet_at) if receiver else None,
+        "audio_age": age(receiver.last_audio_packet_at) if receiver else None,
+        "video_packets": receiver.video_packet_count if receiver else 0,
+        "audio_packets": receiver._audio_packet_count if receiver else 0,
+        "microphone_frames": receiver.audio_tx_real_count if receiver else 0,
+        "renewals": session.renewal_count if session else 0,
+    }
+
+
+async def _async_handle_reset_connection(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Deliberately stop media and rebuild HA's registration without opening a door."""
+    coordinator = _service_target_entries(hass, call.data.get("config_entry_id"))[0].runtime_data
+    coordinator.request_video_stop()
+    async with coordinator._video_start_lock:
+        await coordinator._async_stop_video_locked(reason="connection reset")
+        coordinator._consumer_failures.clear()
+        coordinator._media_recovery_attempts.clear()
+        await coordinator._reconnect()
+        await coordinator._notify_video_state_change()
+
+
 _CARD_URL = "/comelit_intercom/comelit-intercom-card.js"
 _CARD_PATH = str(Path(__file__).parent / "www" / "comelit-intercom-card.js")
 
@@ -247,6 +288,19 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     )
     hass.services.async_register(
         DOMAIN, "set_visitor_access", partial(_async_handle_visitor_access, hass), schema=VISITOR_ACCESS_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "session_status",
+        partial(_async_handle_session_status, hass),
+        schema=SESSION_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "reset_connection",
+        partial(_async_handle_reset_connection, hass),
+        schema=SESSION_SCHEMA,
     )
     return True
 

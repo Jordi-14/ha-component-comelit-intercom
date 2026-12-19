@@ -145,3 +145,22 @@ set_visitor_access:
       selector:
         config_entry:
           integration: comelit_intercom
+
+
+session_status:
+  name: Read intercom session health
+  description: Return actual source media freshness and call state without starting video or audio.
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: comelit_intercom
+
+reset_connection:
+  name: Reset intercom connection
+  description: End media and reconnect HA's registration. Does not open a door or start a conversation.
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: comelit_intercom

@@ -2676,3 +2676,23 @@ async def test_cancelled_inbound_start_cancels_parallel_channel_opens():
         await session.start_inbound("SB100001", 0x12345678)
     assert cancelled.is_set()
     assert not session.active
+
+
+async def test_device_release_marks_call_inactive_before_callback_and_skips_second_hangup():
+    client = MagicMock(send_binary=AsyncMock())
+    callback = MagicMock()
+    session = VideoCallSession(client, MagicMock(), on_release=callback)
+    session._inbound = True
+    session._active = True
+    session._device_rtpc_req_id = 0x8D02
+    packet = bytes.fromhex("40 18 40 27 01 01 00 03 00 0e 00")
+    callback.side_effect = lambda _: (
+        pytest.fail("Release callback ran before call became inactive") if session.active else None
+    )
+    assert await session._handle_inbound_release(client, MagicMock(), packet, "SB0000011", "SB100001")
+    callback.assert_called_once_with(0)
+    session._hangup_inbound = AsyncMock()
+    session._cleanup = AsyncMock()
+    await session.stop(reason="device released")
+    session._hangup_inbound.assert_not_awaited()
+    session._cleanup.assert_awaited_once()

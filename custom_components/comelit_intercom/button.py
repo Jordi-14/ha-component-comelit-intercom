@@ -97,7 +97,11 @@ class ComelitStartVideoButton(ComelitEntity, ButtonEntity):
         t0 = time.monotonic()
         _LOGGER.debug("Starting intercom video (user action)")
         try:
-            await self.coordinator.async_start_video(by_user=True)
+            if self.coordinator.inbound_ring_pending:
+                # View an actual ring passively; never replace it with a manual call.
+                await self.coordinator.async_ensure_video(enable_audio=False)
+            else:
+                await self.coordinator.async_start_video(by_user=True)
             _LOGGER.debug("Video ready in %.1fs", time.monotonic() - t0)
         except VideoCallError:
             raise
@@ -150,7 +154,8 @@ class ComelitAnswerDoorbellButton(ComelitEntity, ButtonEntity):
         """Start two-way audio for the active inbound call."""
         _LOGGER.info("Answering doorbell — starting audio")
         try:
-            await self.coordinator.async_answer_inbound()
+            if not await self.coordinator.async_answer_inbound():
+                raise VideoCallError("The intercom did not accept the audio connection")
         except VideoCallError:
             raise
         except Exception as err:

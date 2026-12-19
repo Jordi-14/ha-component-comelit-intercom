@@ -1,4 +1,4 @@
-# Test Comelit Intercom 2.0.0b8
+# Test Comelit Intercom 2.0.0b9
 
 Requires **Home Assistant 2026.12.2+** with HA's go2rtc, stream and FFmpeg
 components. HACS/Marketplace installs the integration ZIP; restart HA and
@@ -28,6 +28,61 @@ once its dashboard/automations refer to the current entities.
 | Quality / microphone gain | Requested resolution and phone-to-entrance amplification. `native` uses the panel's captured manual/ring sizes; high requests 1024x608. Actual received dimensions are reported separately. |
 | Shared selector topology / labels / subaddress | Configure only when that hardware exists. References identify the actual camera; a remembered label alone cannot authorize an automatic opening. |
 | External incoming-call sensor | Select an independent physical binary sensor. Only OFF → ON is a hint. It gives native signaling a grace interval, then repairs idle registration once. It never simulates a ring or starts a fallback manual call. |
+
+## Intercom console
+
+Use `custom:comelit-doorbell-card`. This card stays idle until an explicit View,
+Talk or Answer action; a ring only changes its status. It never requests idle
+camera thumbnails or captures your microphone while waiting/viewing.
+
+```yaml
+type: custom:comelit-doorbell-card
+camera_entity: camera.comelit_intercom_live_feed
+doorbell_entity: event.comelit_intercom_doorbell
+start_entity: button.comelit_intercom_start_video_feed
+answer_entity: button.comelit_intercom_answer_doorbell
+stop_entity: button.comelit_intercom_stop_video_feed
+# Specify this when several Comelit entries are installed:
+# config_entry_id: your_entry_id
+doors:
+  - name: Exterior door
+    entity: lock.your_verified_exterior_lock
+  - name: Interior door
+    entity: lock.your_verified_interior_lock
+```
+
+Map door entities using a physically verified test. The card does not infer a
+physical door from discovery order. View during a real ring keeps it unanswered.
+Talk works without a ring. The microphone is acquired only after the device
+accepts Talk/Answer; HTTPS and browser permission are required to transmit.
+Entrance sound controls browser playback independently from your microphone.
+End closes both media and microphone capture. Device hangup does the same locally
+without sending a second Stop that could interfere with a subsequent ring.
+
+Connection details read **source RTP ages**, not a go2rtc silence track. They do
+not start media. Reset deliberately ends the session and rebuilds registration,
+without opening a door or making another call.
+
+### At-home regression sequence
+
+1. Reload the browser after the update. Open the console: idle, no microphone
+   indicator, and the ring listener ready.
+2. Without ringing, View. Confirm video and entrance sound; your browser must
+   not request microphone permission. Stop.
+3. Without ringing, Talk. Grant permission and verify speech in both directions.
+   Toggle your microphone and entrance sound separately; each must affect only
+   its own direction. End and verify the browser microphone indicator clears.
+4. Ring, View without answering, then Answer. Verify sound in both directions.
+5. Keep a real call running past two minutes. If the panel sends RELEASE, the
+   console must show Ended, stop its microphone and return the ring listener to
+   ready. The 2026-12-19 capture ended about 95 seconds after Answer; this beta
+   handles that end but does not claim to remove a device-imposed call limit.
+6. Ring and Answer again **without refreshing**, then repeat twice. No manual
+   Start/Stop workaround should be needed to restore ring reception.
+7. Watch the correct physical doors and press each labelled control once during
+   idle and once during an answered call. A panel refusal is reported, not
+   retried or presented as a verified physical opening.
+8. Reset once, then ring again. Confirm the listener and notification recover.
 
 ## Remote media checks
 

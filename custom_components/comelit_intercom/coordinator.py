@@ -1823,6 +1823,10 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             return
         if self._inbound_answered:
             return
+        # An idle notification retires the unanswered call even when its
+        # timestamp is too old to produce a missed-call notification.
+        self._pending_inbound_ring = None
+        self._pending_ring_ts = None
         if self._last_ring_mono is None or time.monotonic() - self._last_ring_mono > MISSED_CALL_WINDOW:
             return
         self._last_ring_mono = None
@@ -2018,15 +2022,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         the session behind.  Wait for the start to finish, then stop, and make
         sure the VIP listener is back.
         """
-        if session is None:
-            async with self._video_start_lock:
-                pass
-            await self.async_stop_video()
-        else:
-            async with self._video_start_lock:
-                if self._video_session is session:
-                    await self._async_stop_video_locked()
-        await self._ensure_vip_listener()
+        async with self._video_start_lock:
+            if session is None or self._video_session is session:
+                await self._async_stop_video_locked(restore_listener=True, reason="device released")
 
     async def _register_go2rtc_stream(self) -> None:
         """Register our RTSP stream with go2rtc, enabling backchannel support.
@@ -2260,7 +2258,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         async with self._video_start_lock:
             await self._async_stop_video_locked(restore_listener=True)
 
-    async def _async_stop_video_locked(self, *, restore_listener: bool = False) -> None:
+    async def _async_stop_video_locked(
+        self, *, restore_listener: bool = False, reason: str = "session cleanup"
+    ) -> None:
         """Stop the active video call session while holding the lifecycle lock.
 
         Snapshots _video_session and clears it immediately so a concurrent
@@ -2271,9 +2271,17 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         """
         session = self._video_session
         if session is None:
+            self._pending_inbound_ring = None
+            self._pending_ring_ts = None
+            self._inbound_answered = False
+            if restore_listener:
+                await self._ensure_vip_listener()
             return
         self._video_session = None
         self._video_ready_event.clear()
+        # Block reconnecting go2rtc consumers before any teardown awaits.
+        if self._rtsp_server:
+            self._rtsp_server.mark_not_ready()
 
         # Outcome-based missed call: a passive inbound session is ending and
         # the Answer button was never pressed — the call was missed. Fires
@@ -2281,7 +2289,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # user stop, replacement by a new ring) funnels through this method.
         pending = self._pending_inbound_ring
         self._pending_inbound_ring = None
-        if pending is not None and not self._inbound_answered:
+        was_answered = self._inbound_answered
+        self._inbound_answered = False
+        if pending is not None and not was_answered:
             _LOGGER.info("Missed call: passive session ended unanswered (caller=%s)", pending)
             self._on_push_event(
                 PushEvent(
@@ -2303,7 +2313,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             except Exception:
                 _LOGGER.exception("Error in stop-video callback")
 
-        await session.stop(reason="user stopped")
+        await session.stop(reason=reason)
         # Remember when the panel was last released so the next start can
         # respect the hardware settling cooldown (the relay needs the call
         # fully torn down before a new call advances it).
@@ -2316,7 +2326,6 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         # kick any remaining RTSP clients (e.g. go2rtc) so they
         # reconnect fresh against a stream that already has video.
         if self._rtsp_server:
-            self._rtsp_server.mark_not_ready()
             self._rtsp_server.disconnect_clients()
         # Restart VIP listener now that video released the CTPP slot.
         # Internal replacement starts media immediately; external teardown

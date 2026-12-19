@@ -161,6 +161,7 @@ class TestComelitStartVideoButton:
     async def test_press_starts_video(self):
         coordinator = MagicMock()
         coordinator.device_config = MagicMock()
+        coordinator.inbound_ring_pending = False
         coordinator.async_start_video = AsyncMock()
         btn = ComelitStartVideoButton(coordinator, "entry_abc")
         await btn.async_press()
@@ -264,6 +265,7 @@ class TestComelitAnswerDoorbellButton:
 async def test_specific_session_error_reaches_service_caller_unchanged(answer):
     coordinator = MagicMock()
     coordinator.device_config = MagicMock()
+    coordinator.inbound_ring_pending = False
     specific = VideoCallError("Another manual session may be active")
     coordinator.async_start_video = AsyncMock(side_effect=specific)
     coordinator.async_answer_inbound = AsyncMock(side_effect=specific)
@@ -273,3 +275,22 @@ async def test_specific_session_error_reaches_service_caller_unchanged(answer):
     with pytest.raises(VideoCallError) as caught:
         await button.async_press()
     assert caught.value is specific
+
+
+async def test_view_button_preserves_a_pending_native_ring_without_answering_it():
+    coordinator = MagicMock()
+    coordinator.inbound_ring_pending = True
+    coordinator.async_ensure_video = AsyncMock()
+    coordinator.async_start_video = AsyncMock()
+    await ComelitStartVideoButton(coordinator, "entry_abc").async_press()
+    coordinator.async_ensure_video.assert_awaited_once_with(enable_audio=False)
+    coordinator.async_start_video.assert_not_awaited()
+
+
+async def test_answer_button_reports_a_refused_audio_connection():
+    from custom_components.comelit_intercom.button import ComelitAnswerDoorbellButton
+    from custom_components.comelit_intercom.exceptions import VideoCallError
+
+    coordinator = MagicMock(async_answer_inbound=AsyncMock(return_value=False))
+    with pytest.raises(VideoCallError, match="did not accept"):
+        await ComelitAnswerDoorbellButton(coordinator, "entry_abc").async_press()

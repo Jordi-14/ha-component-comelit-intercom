@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.0.0b9
+
+- Replace the answer station with a large intercom console: live view, on-demand Talk/Answer, End, independent microphone/playback mute and explicitly mapped door controls.
+- Show real source video/audio freshness and call duration; add a deliberate connection reset action.
+- Stop microphone capture and clear stale answered state when a call ends; accept the next ring without a browser refresh.
+- Remove idle thumbnail requests and bound failed signaling retries to prevent recovery storms.
+- Acknowledge device RELEASE once, avoid a second hangup against closed media, block RTSP reconnects during teardown and restore the ring listener under the lifecycle lock.
+- Preserve an incoming ring when View is pressed; report a rejected audio connection rather than displaying a successful answer.
+- Device-initiated call duration limits and panel control refusals remain visible outcomes; no automatic recall or door-command replay is attempted.
+
 ## 2.0.0b5
 
 - Exclude call RELEASE/refusal packets from door-opened events.

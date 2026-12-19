@@ -1670,6 +1670,10 @@ class VideoCallSession:
         ack_ts = _transform_device_ts(struct.unpack_from("<I", resp, 2)[0])
         await client.send_binary(ctpp, encode_call_response_ack(our_addr, entrance_addr, ack_ts))
         _LOGGER.info("Inbound call released by the device (cause %d)", cause)
+        # The peer already released this call. Do not send another hangup
+        # exchange against a closed audio channel or wait for impossible ACKs.
+        self._active = False
+        self._note("device_release", cause=cause)
         if self._on_release:
             self._on_release(cause)
         return True
