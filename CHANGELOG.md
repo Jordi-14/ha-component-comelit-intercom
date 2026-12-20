@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0b14
+
+- Acknowledge pending call-setup DATA during Answer before waiting for the panel's audio response. Previously a direct Answer could discard setup retransmissions and deadlock the incoming audio handshake.
+- Keep audio stopped and the call unaccepted when the answer deadline expires; a second Answer must still receive a genuine panel response.
+- Cover the live failure sequence with the real signaling monitor and a fake panel that withholds audio acceptance until setup is acknowledged.
+
 ## 2.0.0b13
 
 - Show live ring events independently of the browser clock; use server-monotonic invitation age to recover an active ring on page load and clear expired ringing state.

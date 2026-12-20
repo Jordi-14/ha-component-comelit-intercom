@@ -1778,10 +1778,11 @@ class VideoCallSession:
     async def _drain_answer_reply(self, ctpp: Channel, our_addr: str, our_base: str, need_both: bool) -> bool:
         """ACK the device's reply to our answer; True once any of it arrived.
 
-        After SETUP_ACK the device sends its audio media request (body length
-        0x000A) and VOICESTATUS (0x000E) on the ring's connection; both are
-        ACKed with transform(device_ts).  ``need_both`` waits for both (audio
-        setup), otherwise the first one is enough (door path).
+        ACK every DATA frame routed here, including pending setup retransmits.
+        The panel cannot advance to its audio request until its previous DATA
+        is acknowledged. Only its audio media request (body length 0x000A)
+        or VOICESTATUS (0x000E) confirms the answer. ``need_both`` waits for
+        both; otherwise the first one is enough.
         """
         if self._answer_handoff is None:
             return False
@@ -1799,13 +1800,15 @@ class VideoCallSession:
                 continue
             msg_type = struct.unpack_from("<H", data, 0)[0]
             action = struct.unpack_from(">H", data, 6)[0]
-            if msg_type == 0x1840 and action in (0x000A, 0x000E):
+            if msg_type == 0x1840:
                 dev_ts = struct.unpack_from("<I", data, 2)[0]
-                await self._client.send_binary(
-                    ctpp,
-                    encode_call_response_ack(our_addr, our_base, _transform_device_ts(dev_ts)),
-                )
-                seen.add(action)
+                async with self._ctpp_lock:
+                    await self._client.send_binary(
+                        ctpp,
+                        encode_call_response_ack(our_addr, our_base, _transform_device_ts(dev_ts)),
+                    )
+                if action in (0x000A, 0x000E):
+                    seen.add(action)
         return bool(seen)
 
     async def answer_inbound(self, wait_audio: bool = True) -> bool:
@@ -1849,6 +1852,7 @@ class VideoCallSession:
         self._answer_accepted = bool(accepted)
         if not accepted:
             _LOGGER.warning("answer_inbound: the device did not acknowledge the answer")
+            return False
         if not wait_audio:
             return accepted
 

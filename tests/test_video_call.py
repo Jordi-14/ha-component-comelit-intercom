@@ -2214,14 +2214,16 @@ class TestAnswerInbound:
 
     @pytest.mark.asyncio
     async def test_silent_device_stops_draining_at_the_deadline(self):
-        """No 0x000A/0x000E ever arrives — the drain loop times out and moves on."""
+        """Without acceptance, leave audio stopped and allow a genuine retry."""
         session, _, mock_receiver, _, _ = self._make_session()
 
         with patch("custom_components.comelit_intercom.video_call.VIDEO_RESPONSE_TIMEOUT", 0.05):
-            await session.answer_inbound()
+            assert await session.answer_inbound() is False
 
         assert session._answer_handoff is None
-        mock_receiver.start_audio_sender.assert_called_once()
+        mock_receiver.start_audio_sender.assert_not_called()
+        assert session._device_rtpc_req_id == 0
+        assert session.answered is False
 
     @pytest.mark.asyncio
     async def test_expired_deadline_skips_the_drain_entirely(self):
@@ -2229,12 +2231,21 @@ class TestAnswerInbound:
         session, mock_client, _, ctpp_ch, _ = self._make_session()
 
         with patch("custom_components.comelit_intercom.video_call.VIDEO_RESPONSE_TIMEOUT", 0):
-            with pytest.raises(VideoCallError):
-                await session.answer_inbound()
+            assert await session.answer_inbound() is False
 
         assert session._answer_handoff is None
         # SETUP_ACK only — no transform ACK, since nothing was drained
         assert mock_client.send_binary.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_retry_after_unaccepted_answer_still_requires_panel_acceptance(self):
+        session, client, receiver, _, _ = self._make_session()
+        with patch("custom_components.comelit_intercom.video_call.VIDEO_RESPONSE_TIMEOUT", 0.01):
+            assert await session.answer_inbound() is False
+            assert await session.answer_inbound() is False
+        assert client.send_binary.await_count == 2
+        receiver.start_audio_sender.assert_not_called()
+        assert not session.answered
 
     @pytest.mark.asyncio
     async def test_tcp_send_closure_targets_the_device_rtpc_channel(self):
