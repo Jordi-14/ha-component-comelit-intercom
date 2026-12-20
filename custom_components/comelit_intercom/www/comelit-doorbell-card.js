@@ -735,6 +735,18 @@ class ComelitDoorbellCard extends HTMLElement {
     chip.setAttribute("aria-pressed", String(on));
     chip.title = this._audioStalled ? "Source audio stalled — End and reconnect" : this._micAvailable ? "Control what you send to the entrance" : this._micError;
   }
+  _reportVideoRatio() {
+    const video = this.shadowRoot.getElementById("stream");
+    const image = this.shadowRoot.getElementById("ring-image");
+    const width = video.srcObject ? video.videoWidth : image.naturalWidth;
+    const height = video.srcObject ? video.videoHeight : image.naturalHeight;
+    if (!width || !height) return;
+    const ratio = width / height;
+    if (Number.isFinite(ratio) && ratio >= 0.25 && ratio <= 4) {
+      this.style.setProperty("--comelit-video-ratio", String(ratio));
+      this.dispatchEvent(new CustomEvent("comelit-video-ratio", {detail:{ratio}, bubbles:true, composed:true}));
+    }
+  }
   _playVideo(video) {
     const generation = this._connectionGeneration;
     video.play().then(() => {
@@ -809,7 +821,11 @@ class ComelitDoorbellCard extends HTMLElement {
         :host { display:block; max-width:1000px; margin:0 auto; --ink:#f4f6fb; --dim:#9caabe; }
         * { box-sizing:border-box; } [hidden] { display:none !important; }
         ha-card { display:var(--comelit-console-display,block); grid-template-columns:var(--comelit-console-columns,1fr); overflow:hidden; border:var(--comelit-card-border,1px solid #ffffff20); border-radius:var(--comelit-card-radius,24px); background:#101927; color:var(--ink); box-shadow:0 12px 40px #0003; }
-        .video { position:relative; aspect-ratio:var(--comelit-video-ratio,16/9); background:#070c13; isolation:isolate; }
+        :host([popup]) { max-width:none; height:100%; margin:0; }
+        :host([popup]) ha-card { height:100%; min-height:0; }
+        :host([popup]) .panel { min-height:0; overflow:auto; display:flex; flex-direction:column; padding:18px; }
+        :host([popup]) .section-label { margin-top:auto; padding-top:18px; }
+        .video { min-width:0; min-height:0; position:relative; aspect-ratio:var(--comelit-video-ratio,16/9); background:#070c13; isolation:isolate; }
         video,#ring-image { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
         #ring-image { z-index:1; } #empty-video { position:absolute; inset:0; display:grid; place-content:center; justify-items:center; gap:12px; color:#72839b; }
         #empty-video ha-icon { --mdc-icon-size:58px; opacity:.65; }
@@ -834,7 +850,7 @@ class ComelitDoorbellCard extends HTMLElement {
         .section-label { color:var(--dim); text-transform:uppercase; font-size:10px; letter-spacing:1.5px; margin-top:22px; }
         #mic-status { font-size:12px; color:var(--dim); line-height:1.7; } #mic-status:empty { display:none; }
         #secure-link { display:block; color:#b5ddff; padding:14px; border:1px solid #72b7ff; border-radius:12px; margin:12px 0; text-align:center; text-decoration:none; }
-        @media(max-width:700px) { ha-card { display:block; border-radius:var(--comelit-card-radius,20px); } .video { aspect-ratio:4/3; } .panel { padding:18px 14px max(18px,env(safe-area-inset-bottom)); } h2 { font-size:20px; } button { font-size:12px; } .controls { grid-template-columns:1fr 1.5fr 1fr; gap:8px; } .audio-controls button { flex-direction:column; gap:7px; min-height:76px; } }
+        @media(max-width:700px) { :host([popup]), :host([popup]) ha-card { height:auto; } :host([popup]) .panel { display:block; overflow:visible; padding:18px 14px max(18px,env(safe-area-inset-bottom)); } :host([popup]) .section-label { margin-top:22px; padding-top:0; } ha-card { display:block; border-radius:var(--comelit-card-radius,20px); } .video { aspect-ratio:var(--comelit-video-ratio,4/3); } .panel { padding:18px 14px max(18px,env(safe-area-inset-bottom)); } h2 { font-size:20px; } button { font-size:12px; } .controls { grid-template-columns:1fr 1.5fr 1fr; gap:8px; } .audio-controls button { flex-direction:column; gap:7px; min-height:76px; } }
         @media(prefers-reduced-motion:reduce) { button { transition:none; } }
       </style>
       <ha-card>
@@ -855,6 +871,9 @@ class ComelitDoorbellCard extends HTMLElement {
           <div id="mic-status"></div><div class="section-label">Door access</div><div class="doors" id="doors"></div>
         </div>
       </ha-card>`;
+    const video = this.shadowRoot.getElementById("stream");
+    for (const event of ["loadedmetadata", "resize"]) video.addEventListener(event, () => this._reportVideoRatio());
+    this.shadowRoot.getElementById("ring-image").addEventListener("load", () => this._reportVideoRatio());
     for (const [id, handler] of [["view-btn",()=>this._view()], ["answer-btn",()=>this._answer()], ["stop-btn",()=>this._dismiss()], ["mic-chip",()=>this._toggleMic()], ["speaker-btn",()=>this._toggleSpeaker()]]) {
       this.shadowRoot.getElementById(id).addEventListener("click", handler);
     }

@@ -24,17 +24,21 @@ class ComelitIntercomDialog extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host { font-family:var(--primary-font-family,system-ui); }
-        dialog { box-sizing:border-box; width:min(1120px,96vw); max-width:none; max-height:94dvh; padding:0; margin:auto;
-          overflow:auto; border:1px solid var(--divider-color,#ffffff25); border-radius:24px;
+        dialog { --comelit-source-ratio:1.6666667; --comelit-sidebar-width:320px;
+          --comelit-desktop-video-height:min(calc(92dvh - 58px),calc((96vw - var(--comelit-sidebar-width) - 2px) / var(--comelit-source-ratio)));
+          box-sizing:border-box; width:calc(var(--comelit-desktop-video-height) * var(--comelit-source-ratio) + var(--comelit-sidebar-width) + 2px);
+          max-width:96vw; max-height:92dvh; padding:0; margin:auto;
+          overflow:hidden; border:1px solid var(--divider-color,#ffffff25); border-radius:24px;
           background:var(--card-background-color,#101927); color:var(--primary-text-color,#fff); box-shadow:0 24px 90px #0007; }
         dialog::backdrop { background:#0009; backdrop-filter:blur(8px); }
         header { position:sticky; top:0; z-index:5; display:flex; align-items:center; justify-content:space-between;
-          min-height:56px; padding:4px 12px 4px 20px; background:var(--card-background-color,#101927); border-bottom:1px solid var(--divider-color,#ffffff18); }
+          box-sizing:border-box; height:56px; min-height:56px; padding:4px 12px 4px 20px; background:var(--card-background-color,#101927); border-bottom:1px solid var(--divider-color,#ffffff18); }
+        #content { height:var(--comelit-desktop-video-height); min-height:0; }
         h2 { margin:0; font-size:18px; font-weight:500; }
         #close { border:0; background:transparent; color:inherit; width:44px; height:44px; border-radius:50%; cursor:pointer; }
         #close:focus-visible { outline:3px solid var(--primary-color,#72b7ff); }
         @media(max-width:700px) { dialog { width:100dvw; height:100dvh; max-height:100dvh; margin:0; border:0; border-radius:0;
-          padding-bottom:env(safe-area-inset-bottom); } header { padding-top:env(safe-area-inset-top); } }
+          overflow:auto; padding-bottom:env(safe-area-inset-bottom); } header { height:auto; padding-top:env(safe-area-inset-top); } #content { height:auto; } }
       </style>
       <dialog aria-labelledby="title"><header><h2 id="title"></h2><button id="close" aria-label="Close videoporter" autofocus><ha-icon icon="mdi:close"></ha-icon></button></header><div id="content"></div></dialog>`;
     const modal = this.shadowRoot.querySelector("dialog");
@@ -50,8 +54,14 @@ class ComelitIntercomDialog extends HTMLElement {
     this._card = card;
     card.setConfig({...config, type:"custom:comelit-doorbell-card"});
     card.style.setProperty("--comelit-console-display", "grid");
-    card.style.setProperty("--comelit-console-columns", "minmax(0,1.8fr) minmax(290px,1fr)");
-    card.style.setProperty("--comelit-video-ratio", "auto");
+    card.setAttribute("popup", "");
+    card.style.setProperty("--comelit-console-columns", "minmax(0,1fr) 320px");
+    card.addEventListener("comelit-video-ratio", event => {
+      const ratio = event.detail?.ratio;
+      if (Number.isFinite(ratio) && ratio >= 0.25 && ratio <= 4) {
+        modal.style.setProperty("--comelit-source-ratio", String(ratio));
+      }
+    });
     card.style.setProperty("--comelit-heading-display", "none");
     card.style.setProperty("--comelit-card-radius", "0px");
     card.style.setProperty("--comelit-card-border", "none");

@@ -1,4 +1,4 @@
-# Test Comelit Intercom 2.0.0b22
+# Test Comelit Intercom 2.0.0b23
 
 Requires **Home Assistant 2026.12.2+** with HA's go2rtc, stream and FFmpeg
 components. HACS/Marketplace installs the integration ZIP; restart HA and

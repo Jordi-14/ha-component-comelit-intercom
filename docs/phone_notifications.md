@@ -131,8 +131,10 @@ These entities are not automatically added to dashboards.
 ## Camera tile with a full control pop-up
 
 A timestamped `custom:comelit-intercom-card` can open the same conversation
-console in a native modal. It is wide with video beside controls on desktop,
-and fills the viewport on phones. No additional frontend plugin is required.
+console in a native modal. On desktop it uses the available viewport height or width, fitting the video
+to its actual decoded aspect ratio beside a compact control column. It fills
+the viewport on phones. Aspect changes resize the presentation without restarting
+the stream, cropping or stretching the picture. No additional frontend plugin is required.
 The ordinary preview appearance and capture interval remain unchanged.
 
 ```yaml

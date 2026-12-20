@@ -82,7 +82,7 @@ function popupSetup({href='https://ha.example/dashboard-all/seguretat',ring=fals
  const current={href};const history=[{href,state:{}}];let at=0;
  class Event {constructor(type,options={}){this.type=type;Object.assign(this,options);}preventDefault(){this.defaultPrevented=true;}}
  class Element {
-  constructor(){this.isConnected=false;this.children=[];this.handlers=new Map();this.style={setProperty(){}};this.attrs={};this.textContent='';this.classList={toggle(){}};}
+  constructor(){this.isConnected=false;this.children=[];this.handlers=new Map();this.style={values:{},setProperty(name,value){this.values[name]=value;}};this.attrs={};this.textContent='';this.classList={toggle(){}};}
   attachShadow(){const nodes=new Map();this.shadowRoot={firstElementChild:{},innerHTML:'',getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);},querySelector:selector=>this.shadowRoot.getElementById(selector),appendChild:child=>{this.children.push(child);child.isConnected=true;child.connectedCallback?.();return child;}};}
   addEventListener(name,fn){if(!this.handlers.has(name))this.handlers.set(name,new Set());this.handlers.get(name).add(fn);}
   dispatchEvent(event){for(const fn of this.handlers.get(event.type)||[])fn(event);}
@@ -187,4 +187,17 @@ test('closing after mount but before health returns cannot begin a late manual v
  const opening=s.card._openControls(true,true);await settlePopup();assert.ok(s.card._dialog._card);
  s.card._dialog.close();d.resolve({connected:true,session_active:false,ring_pending:false});await opening;
  assert.equal(s.card._dialog,null);assert.equal(s.offers.length,0);assert.equal(s.requests(),0);assert.equal(s.calls.length,0);
+});
+
+test('video metadata resizes the popup to the real aspect ratio without restarting media',async()=>{
+ const s=popupSetup();await s.card._openControls(true,true);
+ const dialog=s.card._dialog,card=dialog._card,peer=card._pc,modal=dialog.shadowRoot.querySelector('dialog');
+ const video=card.shadowRoot.getElementById('stream');video.srcObject={};
+ video.videoWidth=640;video.videoHeight=480;video.dispatchEvent({type:'loadedmetadata'});
+ assert.equal(Number(modal.style.values['--comelit-source-ratio']),4/3);
+ assert.equal(Number(card.style.values['--comelit-video-ratio']),4/3);
+ video.videoWidth=800;video.videoHeight=480;video.dispatchEvent({type:'resize'});
+ assert.equal(Number(modal.style.values['--comelit-source-ratio']),5/3);
+ assert.equal(card._pc,peer);assert.equal(s.offers.length,1);assert.equal(s.requests(),0);
+ dialog.close();
 });
