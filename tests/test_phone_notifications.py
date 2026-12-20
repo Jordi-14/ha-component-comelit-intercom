@@ -116,3 +116,24 @@ async def test_newer_ring_cannot_receive_an_old_invitation_image(tmp_path):
     assert manager._send.await_count == 1
     manager.retire()
     await asyncio.gather(*tasks)
+
+
+async def test_popup_answer_url_keeps_query_before_fragment_and_replaces_stale_invitation(tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+
+    manager, hass, data, tasks = fixture(tmp_path)
+    data["dashboard_url"] = "/dashboard-all/seguretat?theme=night&comelit_answer=old&comelit_entry=other#videoporter"
+    hass.states.async_set("image.ring", datetime.now(UTC).isoformat())
+    await manager.notify(data)
+    payload = manager._send.call_args.kwargs["data"]
+    answer = urlsplit(payload["actions"][0]["uri"])
+    assert answer.path == "/dashboard-all/seguretat"
+    assert answer.fragment == "videoporter"
+    assert parse_qs(answer.query) == {
+        "theme": ["night"],
+        "comelit_answer": [data["ring_event"]],
+        "comelit_entry": ["entry"],
+    }
+    assert payload["url"] == data["dashboard_url"]
+    manager.retire()
+    await asyncio.gather(*tasks)

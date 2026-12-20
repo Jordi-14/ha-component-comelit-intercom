@@ -321,7 +321,7 @@ class ComelitDoorbellCard extends HTMLElement {
   }
 
   async _answerNotification(health) {
-    if (!this._notificationRequest || this._busy || !this._connected || document.hidden) return;
+    if (!this._notificationRequest || this._busy || !this._connected || document.hidden || !this._isVisible()) return;
     const event = this._hass?.states?.[this._config.doorbell_entity];
     if (!event || !Number.isFinite(Date.parse(event.state))) return;
     const matching = event.attributes?.event_type === "ring" && event.state === this._notificationRequest && health?.ring_pending &&
@@ -464,7 +464,7 @@ class ComelitDoorbellCard extends HTMLElement {
       if (operation === this._operationGeneration) this._audioStalled = !!this._health?.session_active && (this._health.audio_age > 10 || !!missingAudio);
       if (operation === this._operationGeneration && this._audioStalled) {
         if (this._state === "answered") this._setMicEnabled(false);
-        this._setStatus("Entrance audio stalled. Microphone muted; use End or Reset to reconnect.");
+        this._setStatus("Entrance audio stalled. Microphone muted; end the call and reconnect.");
       } else if (this._status.startsWith("Entrance audio stalled")) this._setStatus("");
       this._updateView();
     } catch (error) {
@@ -740,7 +740,7 @@ class ComelitDoorbellCard extends HTMLElement {
     this._actionLabel("mic-chip", on ? "Mute my mic" : "Unmute my mic", on ? "mdi:microphone" : "mdi:microphone-off");
     chip.disabled = this._state !== "answered" || !this._micAvailable || this._audioStalled;
     chip.setAttribute("aria-pressed", String(on));
-    chip.title = this._audioStalled ? "Source audio stalled — End or Reset to reconnect" : this._micAvailable ? "Control what you send to the entrance" : this._micError;
+    chip.title = this._audioStalled ? "Source audio stalled — End and reconnect" : this._micAvailable ? "Control what you send to the entrance" : this._micError;
   }
   _playVideo(video) {
     const generation = this._connectionGeneration;
@@ -780,18 +780,13 @@ class ComelitDoorbellCard extends HTMLElement {
     this._actionLabel("answer-btn", this._state === "ringing" ? "Answer call" : "Talk to entrance", this._state === "ringing" ? "mdi:phone-incoming" : "mdi:phone");
     talk.disabled = this._busy || this._state === "answered" || (this._occupied && !this._owned);
     root.getElementById("view-btn").disabled = this._busy || !!this._pc || ["viewing", "answered"].includes(this._state);
-    root.getElementById("reset-btn").disabled = this._busy;
+
     const speaker = root.getElementById("speaker-btn");
     this._actionLabel("speaker-btn", this._playbackBlocked ? "Enable entrance sound" : this._speakerMuted ? "Unmute entrance sound" : "Mute entrance sound", this._speakerMuted ? "mdi:volume-off" : "mdi:volume-high");
     speaker.disabled = !this._pc;
     speaker.setAttribute("aria-pressed", String(!this._speakerMuted));
     this._updateMicChip();
-    const elapsed = this._callStartedAt ? Math.floor((Date.now() - this._callStartedAt) / 1000) : 0;
-    const age = value => value == null ? "not received" : `${value.toFixed(1)}s ago`;
     const health = this._health;
-    root.getElementById("health").textContent = health
-      ? `${health.connected ? "Connected" : "Disconnected"} · ${health.listener_active ? "Ring listener ready" : health.session_active ? "Call owns signaling" : "Ring listener unavailable"} · Conversation ${Math.floor(elapsed/60)}:${String(elapsed%60).padStart(2,"0")} · Source video: ${age(health.video_age)} · Source audio: ${age(health.audio_age)} · Mic frames sent: ${health.microphone_frames}`
-      : "Checking intercom status…";
     root.getElementById("mic-status").textContent = this._state !== "answered" ? "" : this._appMicStarting ? "Connecting phone microphone…" : this._appMicError || (!this._micAvailable ? this._micError : "");
     const preview = this._hass?.states?.[this._config.image_entity];
     const imageAt = Date.parse(preview?.state);
@@ -820,8 +815,8 @@ class ComelitDoorbellCard extends HTMLElement {
       <style>
         :host { display:block; max-width:1000px; margin:0 auto; --ink:#f4f6fb; --dim:#9caabe; }
         * { box-sizing:border-box; } [hidden] { display:none !important; }
-        ha-card { overflow:hidden; border:1px solid #ffffff20; border-radius:24px; background:#101927; color:var(--ink); box-shadow:0 12px 40px #0003; }
-        .video { position:relative; aspect-ratio:16/9; background:#070c13; isolation:isolate; }
+        ha-card { display:var(--comelit-console-display,block); grid-template-columns:var(--comelit-console-columns,1fr); overflow:hidden; border:var(--comelit-card-border,1px solid #ffffff20); border-radius:var(--comelit-card-radius,24px); background:#101927; color:var(--ink); box-shadow:0 12px 40px #0003; }
+        .video { position:relative; aspect-ratio:var(--comelit-video-ratio,16/9); background:#070c13; isolation:isolate; }
         video,#ring-image { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; }
         #ring-image { z-index:1; } #empty-video { position:absolute; inset:0; display:grid; place-content:center; justify-items:center; gap:12px; color:#72839b; }
         #empty-video ha-icon { --mdc-icon-size:58px; opacity:.65; }
@@ -831,7 +826,7 @@ class ComelitDoorbellCard extends HTMLElement {
         #state[data-state=answered] { background:#124b3b; color:#b5ffda; }
         #preview-time { position:absolute; z-index:2; bottom:12px; left:16px; background:#080e18c9; padding:5px 9px; border-radius:6px; color:#e7edf5; font-size:11px; }
         #preview-time:empty { display:none; }
-        .panel { padding:22px; } .heading { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:8px; }
+        .panel { padding:22px; } .heading { display:var(--comelit-heading-display,flex); justify-content:space-between; align-items:center; gap:12px; margin-bottom:8px; }
         h2 { font-size:21px; margin:0; font-weight:600; letter-spacing:-.4px; } #connection { font-size:11px; color:var(--dim); }
         #status { min-height:1.5em; color:#c0ccdc; font-size:13px; line-height:1.5; margin-bottom:16px; }
         .controls,.audio-controls,.doors { display:grid; gap:10px; margin:12px 0; } .controls { grid-template-columns:1fr 1.5fr 1fr; } .audio-controls,.doors { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -844,10 +839,9 @@ class ComelitDoorbellCard extends HTMLElement {
         .audio-controls button[aria-pressed=true] { border-color:#74b7ff60; background:#19324e; color:#bfdeff; }
         .doors button { background:#2e2b26; border-color:#f0bb7045; color:#f8d49f; min-height:62px; }
         .section-label { color:var(--dim); text-transform:uppercase; font-size:10px; letter-spacing:1.5px; margin-top:22px; }
-        #health,#mic-status { font-size:12px; color:var(--dim); line-height:1.7; } #mic-status:empty { display:none; }
-        details { border-top:1px solid #ffffff12; margin-top:20px; padding-top:14px; } summary { color:var(--dim); font-size:12px; cursor:pointer; } #health { margin-top:10px; } #reset-btn { min-height:44px; margin-top:10px; }
+        #mic-status { font-size:12px; color:var(--dim); line-height:1.7; } #mic-status:empty { display:none; }
         #secure-link { display:block; color:#b5ddff; padding:14px; border:1px solid #72b7ff; border-radius:12px; margin:12px 0; text-align:center; text-decoration:none; }
-        @media(max-width:600px) { ha-card { border-radius:20px; } .video { aspect-ratio:4/3; } .panel { padding:18px 14px max(18px,env(safe-area-inset-bottom)); } h2 { font-size:20px; } button { font-size:12px; } .controls { grid-template-columns:1fr 1.5fr 1fr; gap:8px; } .audio-controls button { flex-direction:column; gap:7px; min-height:76px; } }
+        @media(max-width:700px) { ha-card { display:block; border-radius:var(--comelit-card-radius,20px); } .video { aspect-ratio:4/3; } .panel { padding:18px 14px max(18px,env(safe-area-inset-bottom)); } h2 { font-size:20px; } button { font-size:12px; } .controls { grid-template-columns:1fr 1.5fr 1fr; gap:8px; } .audio-controls button { flex-direction:column; gap:7px; min-height:76px; } }
         @media(prefers-reduced-motion:reduce) { button { transition:none; } }
       </style>
       <ha-card>
@@ -866,10 +860,9 @@ class ComelitDoorbellCard extends HTMLElement {
             <button id="speaker-btn"><ha-icon id="speaker-btn-icon" icon="mdi:volume-high"></ha-icon><span id="speaker-btn-label">Mute entrance sound</span></button>
           </div>
           <div id="mic-status"></div><div class="section-label">Door access</div><div class="doors" id="doors"></div>
-          <details><summary>Connection details</summary><div id="health">Checking intercom status…</div><button id="reset-btn">Reset connection</button></details>
         </div>
       </ha-card>`;
-    for (const [id, handler] of [["view-btn",()=>this._view()], ["answer-btn",()=>this._answer()], ["stop-btn",()=>this._dismiss()], ["mic-chip",()=>this._toggleMic()], ["speaker-btn",()=>this._toggleSpeaker()], ["reset-btn",()=>this._reset()]]) {
+    for (const [id, handler] of [["view-btn",()=>this._view()], ["answer-btn",()=>this._answer()], ["stop-btn",()=>this._dismiss()], ["mic-chip",()=>this._toggleMic()], ["speaker-btn",()=>this._toggleSpeaker()]]) {
       this.shadowRoot.getElementById(id).addEventListener("click", handler);
     }
     const doors = this.shadowRoot.getElementById("doors");

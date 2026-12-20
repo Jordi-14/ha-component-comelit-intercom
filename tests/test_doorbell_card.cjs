@@ -312,3 +312,11 @@ test('pending manual audio release shows a countdown rather than an unexplained 
  s.hass.callWS=async()=>({answering:true,occupied:true,owned_by_you:true,session_active:false,manual_reopen_wait:12.4});
  await s.card._pollHealth();assert.match(s.card._status,/Waiting for entrance.*13 s/);
 });
+
+test('a hidden console defers notification Answer until its controls become visible',async()=>{
+ const s=setup(),ring=new Date().toISOString();incoming(s,ring);notification(s,ring);
+ s.card.getBoundingClientRect=()=>({width:0,height:0});await s.card._pollHealth();
+ assert.equal(s.requests(),0);assert.equal(s.calls.length,0);assert.equal(new URL(s.context.window.location.href).searchParams.has('comelit_answer'),true);
+ s.card.getBoundingClientRect=()=>({width:400,height:500});await s.card._pollHealth();
+ assert.equal(s.requests(),1);assert.equal(s.card._state,'answered');
+});

@@ -5,6 +5,81 @@
  * Zero embeds the normal live camera card. Work pauses whenever this element
  * or its browser tab is not visible.
  */
+/** Mount the conversation only inside a visible, native modal dialog. */
+class ComelitIntercomDialog extends HTMLElement {
+  constructor() {
+    super();
+    this._open = false;
+    this._generation = 0;
+    this._card = null;
+    this.attachShadow({mode: "open"});
+  }
+  set hass(value) {
+    this._hass = value;
+    if (this._card) this._card.hass = value;
+  }
+  async open(config, autoView) {
+    this._open = true;
+    const generation = ++this._generation;
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { font-family:var(--primary-font-family,system-ui); }
+        dialog { box-sizing:border-box; width:min(1120px,96vw); max-width:none; max-height:94dvh; padding:0; margin:auto;
+          overflow:auto; border:1px solid var(--divider-color,#ffffff25); border-radius:24px;
+          background:var(--card-background-color,#101927); color:var(--primary-text-color,#fff); box-shadow:0 24px 90px #0007; }
+        dialog::backdrop { background:#0009; backdrop-filter:blur(8px); }
+        header { position:sticky; top:0; z-index:5; display:flex; align-items:center; justify-content:space-between;
+          min-height:56px; padding:4px 12px 4px 20px; background:var(--card-background-color,#101927); border-bottom:1px solid var(--divider-color,#ffffff18); }
+        h2 { margin:0; font-size:18px; font-weight:500; }
+        #close { border:0; background:transparent; color:inherit; width:44px; height:44px; border-radius:50%; cursor:pointer; }
+        #close:focus-visible { outline:3px solid var(--primary-color,#72b7ff); }
+        @media(max-width:700px) { dialog { width:100dvw; height:100dvh; max-height:100dvh; margin:0; border:0; border-radius:0;
+          padding-bottom:env(safe-area-inset-bottom); } header { padding-top:env(safe-area-inset-top); } }
+      </style>
+      <dialog aria-labelledby="title"><header><h2 id="title"></h2><button id="close" aria-label="Close videoporter" autofocus><ha-icon icon="mdi:close"></ha-icon></button></header><div id="content"></div></dialog>`;
+    const modal = this.shadowRoot.querySelector("dialog");
+    this.shadowRoot.getElementById("title").textContent = config.title || "Videoporter";
+    this.shadowRoot.getElementById("close").addEventListener("click", () => this.close());
+    modal.addEventListener("cancel", event => { event.preventDefault(); this.close(); });
+    modal.addEventListener("close", () => this.close());
+    modal.addEventListener("click", event => { if (event.target === modal && (event.clientX < modal.getBoundingClientRect().left || event.clientX > modal.getBoundingClientRect().right || event.clientY < modal.getBoundingClientRect().top || event.clientY > modal.getBoundingClientRect().bottom)) this.close(); });
+    modal.showModal();
+    await customElements.whenDefined("comelit-doorbell-card");
+    if (!this._open || generation !== this._generation || !this.isConnected) return;
+    const card = document.createElement("comelit-doorbell-card");
+    this._card = card;
+    card.setConfig({...config, type:"custom:comelit-doorbell-card"});
+    card.style.setProperty("--comelit-console-display", "grid");
+    card.style.setProperty("--comelit-console-columns", "minmax(0,1.8fr) minmax(290px,1fr)");
+    card.style.setProperty("--comelit-video-ratio", "auto");
+    card.style.setProperty("--comelit-heading-display", "none");
+    card.style.setProperty("--comelit-card-radius", "0px");
+    card.style.setProperty("--comelit-card-border", "none");
+    card.hass = this._hass;
+    this.shadowRoot.getElementById("content").appendChild(card);
+    // The modal is visible before a scoped notification may request speech.
+    const answerRequested = !!card._notificationRequest;
+    await card._pollHealth();
+    if (!this._open || generation !== this._generation) return;
+    if (!answerRequested && (autoView || card._health?.ring_pending)) await card._view();
+  }
+  close(restoreRoute = true) {
+    if (!this._open) return;
+    this._open = false;
+    ++this._generation;
+    if (this._card) {
+      this._card._leave();
+      this._card.remove();
+      this._card = null;
+    }
+    this.shadowRoot.querySelector("dialog")?.close();
+    this.dispatchEvent(new CustomEvent("comelit-dialog-closed", {detail:{restoreRoute}, bubbles:true, composed:true}));
+    this.remove();
+  }
+  disconnectedCallback() { this.close(false); }
+}
+if (!customElements.get("comelit-intercom-dialog")) customElements.define("comelit-intercom-dialog", ComelitIntercomDialog);
+
 class ComelitIntercomCard extends HTMLElement {
   constructor() {
     super();
@@ -21,6 +96,10 @@ class ComelitIntercomCard extends HTMLElement {
     this._policyGeneration = 0;
     this._observer = null;
     this._visibilityHandler = null;
+    this._dialog = null;
+    this._openingPopup = false;
+    this._ignorePopupRoute = false;
+    this._pushedPopupRoute = false;
     this.attachShadow({ mode: "open" });
   }
 
@@ -28,6 +107,11 @@ class ComelitIntercomCard extends HTMLElement {
     const cameraEntity = config.camera_entity || config.entity;
     if (!cameraEntity || !cameraEntity.startsWith("camera.")) {
       throw new Error("camera_entity must be a Home Assistant camera entity");
+    }
+    if (config.popup && (!/^#[a-zA-Z0-9_-]+$/.test(config.popup.hash || "") ||
+        !config.popup.path?.startsWith("/") || config.popup.path.startsWith("//") ||
+        !config.popup.doorbell_entity || !config.popup.config_entry_id)) {
+      throw new Error("popup requires a view path, hash, doorbell_entity and config_entry_id");
     }
     if (this._config) this._pause();
     this._config = {
@@ -45,6 +129,8 @@ class ComelitIntercomCard extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (this._liveCard) this._liveCard.hass = hass;
+    if (this._dialog) this._dialog.hass = hass;
+    this._checkPopupRoute();
     this._applyPolicy();
   }
 
@@ -55,7 +141,13 @@ class ComelitIntercomCard extends HTMLElement {
       this._applyPolicy();
     });
     this._observer.observe(this);
-    this._visibilityHandler = () => this._applyPolicy();
+    this._visibilityHandler = () => {
+      if (document.visibilityState !== "visible") this._dialog?.close();
+      this._applyPolicy();
+    };
+    this._routeHandler = () => this._checkPopupRoute();
+    for (const event of ["location-changed", "popstate", "hashchange"]) window.addEventListener(event, this._routeHandler);
+    this._checkPopupRoute();
     document.addEventListener("visibilitychange", this._visibilityHandler);
     this._applyPolicy();
   }
@@ -63,6 +155,8 @@ class ComelitIntercomCard extends HTMLElement {
   disconnectedCallback() {
     this._connected = false;
     this._visible = false;
+    this._dialog?.close(false);
+    for (const event of ["location-changed", "popstate", "hashchange"]) window.removeEventListener(event, this._routeHandler);
     this._observer?.disconnect();
     this._observer = null;
     document.removeEventListener("visibilitychange", this._visibilityHandler);
@@ -160,13 +254,90 @@ class ComelitIntercomCard extends HTMLElement {
         </div>
       </ha-card>
     `;
-    this.shadowRoot.getElementById("frame").addEventListener("click", () => {
-      this.dispatchEvent(new CustomEvent("hass-more-info", {
-        bubbles: true,
-        composed: true,
-        detail: { entityId: this._config.camera_entity },
-      }));
+    const frame = this.shadowRoot.getElementById("frame");
+    frame.setAttribute("role", "button");
+    frame.setAttribute("tabindex", "0");
+    frame.setAttribute("aria-label", this._config.popup ? "Open videoporter controls" : "Open live video");
+    frame.addEventListener("keydown", event => {
+      if (["Enter", " "].includes(event.key)) { event.preventDefault(); frame.click(); }
     });
+    this.shadowRoot.getElementById("live-slot").inert = !!this._config.popup;
+    frame.addEventListener("click", event => {
+      if (this._config.popup) event.stopPropagation();
+      if (this._config.popup) this._openControls(true, true);
+      else this.dispatchEvent(new CustomEvent("hass-more-info", {
+        bubbles: true, composed: true, detail: {entityId:this._config.camera_entity},
+      }));
+    }, !!this._config.popup);
+  }
+
+  _checkPopupRoute() {
+    if (!this._connected || !this._hass || !this._config?.popup || !window.location?.href) return;
+    const url = new URL(window.location.href);
+    const matches = url.hash === this._config.popup.hash && url.pathname === this._config.popup.path;
+    if (!matches) {
+      this._ignorePopupRoute = false;
+      this._dialog?.close(false);
+    } else if (!this._ignorePopupRoute && document.visibilityState === "visible") {
+      this._openControls(false, false);
+    }
+  }
+
+  async _openControls(autoView, pushRoute) {
+    if (!this._connected || !this._hass || this._openingPopup || this._dialog) return;
+    const popup = this._config.popup;
+    if (!popup) return;
+    const existing = window.comelitActiveDialog;
+    if (existing?.isConnected) {
+      existing.hass = this._hass;
+      return;
+    }
+    this._openingPopup = true;
+    this._ignorePopupRoute = false;
+    this._pause();
+    if (pushRoute) {
+      const url = new URL(window.location.href);
+      url.hash = popup.hash;
+      window.history.pushState({...window.history.state, comelitPopup:popup.hash}, "", url);
+      this._pushedPopupRoute = true;
+      window.dispatchEvent(new CustomEvent("location-changed", {detail:{replace:false}}));
+    }
+    const dialog = document.createElement("comelit-intercom-dialog");
+    this._dialog = dialog;
+    window.comelitActiveDialog = dialog;
+    dialog.hass = this._hass;
+    dialog.addEventListener("comelit-dialog-closed", event => this._closedControls(dialog, event.detail.restoreRoute));
+    this.shadowRoot.appendChild(dialog);
+    try {
+      await dialog.open({...popup, camera_entity:this._config.camera_entity}, autoView);
+    } catch (error) {
+      dialog.close();
+      console.warn("Comelit controls could not open", error?.message);
+    } finally { this._openingPopup = false; this._applyPolicy(); }
+  }
+
+  _closedControls(dialog, restoreRoute) {
+    if (this._dialog !== dialog) return;
+    this._dialog = null;
+    if (window.comelitActiveDialog === dialog) window.comelitActiveDialog = null;
+    const url = new URL(window.location.href);
+    if (restoreRoute && url.hash === this._config.popup.hash && url.pathname === this._config.popup.path) {
+      this._ignorePopupRoute = true;
+      if (this._pushedPopupRoute && window.history.state?.comelitPopup === this._config.popup.hash) {
+        window.history.back();
+      } else {
+        url.hash = "";
+        if (url.searchParams.get("comelit_entry") === this._config.popup.config_entry_id) {
+          url.searchParams.delete("comelit_entry");
+          url.searchParams.delete("comelit_answer");
+        }
+        window.history.replaceState(window.history.state, "", url);
+        this._ignorePopupRoute = false;
+        window.dispatchEvent(new CustomEvent("location-changed", {detail:{replace:false}}));
+      }
+    }
+    this._pushedPopupRoute = false;
+    this._applyPolicy();
   }
 
   _settings() {
@@ -185,6 +356,7 @@ class ComelitIntercomCard extends HTMLElement {
 
   _applyPolicy() {
     if (!this._hass || !this._config || !this.shadowRoot.firstElementChild) return;
+    if (this._dialog || this._openingPopup) { this._pause(); return; }
     const { enabled, interval } = this._settings();
 
     if (!this._isVisible()) {

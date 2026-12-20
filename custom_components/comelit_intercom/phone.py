@@ -7,7 +7,7 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
@@ -102,11 +102,14 @@ class PhoneNotifications:
         path = data["dashboard_url"]
         if not path.startswith("/") or path.startswith("//") or "\\" in path:
             raise HomeAssistantError("Use a relative HA dashboard path")
-        answer = (
-            path
-            + ("&" if "?" in path else "?")
-            + urlencode({"comelit_answer": ring, "comelit_entry": c.config_entry.entry_id})
-        )
+        route = urlsplit(path)
+        query = [
+            (key, value)
+            for key, value in parse_qsl(route.query, keep_blank_values=True)
+            if key not in {"comelit_answer", "comelit_entry"}
+        ]
+        query.extend([("comelit_answer", ring), ("comelit_entry", c.config_entry.entry_id)])
+        answer = urlunsplit(route._replace(query=urlencode(query)))
         payload: dict[str, Any] = {
             "url": path,
             "tag": notice.tag,

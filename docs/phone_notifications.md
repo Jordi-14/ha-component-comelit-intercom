@@ -127,3 +127,42 @@ without reloading the integration. They affect all clients of this entry;
 per-device playback volume/mute remains separate. Entrance gain changes HA
 playback, not the physical panel microphone or stored source recordings.
 These entities are not automatically added to dashboards.
+
+## Camera tile with a full control pop-up
+
+A timestamped `custom:comelit-intercom-card` can open the same conversation
+console in a native modal. It is wide with video beside controls on desktop,
+and fills the viewport on phones. No additional frontend plugin is required.
+The ordinary preview appearance and capture interval remain unchanged.
+
+```yaml
+type: custom:comelit-intercom-card
+camera_entity: camera.your_intercom_live_feed
+popup:
+  title: Videoporter
+  path: /dashboard-all/seguretat
+  hash: '#videoporter'
+  config_entry_id: your_entry_id
+  doorbell_entity: event.your_doorbell
+  start_entity: button.your_start_video
+  image_entity: image.your_last_ring_snapshot
+  secure_url: https://your-ha.example/dashboard-all/seguretat#videoporter
+  doors:
+    - name: Exterior door
+      entity: lock.your_exterior_door
+    - name: Interior door
+      entity: lock.your_interior_door
+```
+
+Set the phone blueprint's dashboard URL to the relative view path plus the hash,
+for example `/dashboard-all/seguretat#videoporter`. Answer parameters are inserted
+before the fragment. Tapping the notification body opens the controls; it starts
+passive viewing only for a current pending ring. An expired Answer never falls
+back to a manual call. Tapping the camera tile deliberately starts receive-only
+viewing. Talk/Answer is always required before microphone capture.
+
+Closing with X, Escape, browser Back, navigation or hiding the tab stops local
+media and releases only a conversation owned by that console. The console is
+mounted only while open. Background preview captures pause while it is open.
+The production screen contains the two independent mute controls and explicit
+door actions, with no volume/gain sliders or connection-debug controls.
