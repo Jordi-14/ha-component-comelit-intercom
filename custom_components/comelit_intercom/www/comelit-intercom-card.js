@@ -58,7 +58,8 @@ class ComelitIntercomDialog extends HTMLElement {
     card.hass = this._hass;
     this.shadowRoot.getElementById("content").appendChild(card);
     // The modal is visible before a scoped notification may request speech.
-    const answerRequested = !!card._notificationRequest;
+    const answerRequested = !autoView && !!card._notificationRequest;
+    if (autoView) card._consumeNotificationRequest();
     await card._pollHealth();
     if (!this._open || generation !== this._generation) return;
     if (!answerRequested && (autoView || card._health?.ring_pending)) await card._view();
@@ -297,6 +298,11 @@ class ComelitIntercomCard extends HTMLElement {
     this._pause();
     if (pushRoute) {
       const url = new URL(window.location.href);
+      if (url.searchParams.get("comelit_entry") === popup.config_entry_id) {
+        url.searchParams.delete("comelit_entry");
+        url.searchParams.delete("comelit_answer");
+        window.history.replaceState(window.history.state, "", url);
+      }
       url.hash = popup.hash;
       window.history.pushState({...window.history.state, comelitPopup:popup.hash}, "", url);
       this._pushedPopupRoute = true;

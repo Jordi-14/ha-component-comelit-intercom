@@ -175,3 +175,9 @@ test('closing while the console module loads cannot mount late media or capture 
  const s=popupSetup({loadConsole:false});const opening=s.card._openControls(true,true);s.card._dialog.close();s.load();await opening;
  assert.equal(s.card._dialog,null);assert.equal(s.calls.length,0);assert.equal(s.requests(),0);assert.ok(s.timers.size);
 });
+
+test('an explicit tile click stays receive-only even with a leftover Answer query',async()=>{
+ const ring=new Date().toISOString();const s=popupSetup({ring,href:`https://ha.example/dashboard-all/seguretat?comelit_answer=${encodeURIComponent(ring)}&comelit_entry=entry-one`});
+ await s.card._openControls(true,true);assert.equal(s.requests(),0);assert.equal(s.card._dialog._card._state,'ringing');
+ s.card._dialog.close();assert.equal(new URL(s.window.location.href).searchParams.has('comelit_answer'),false);
+});
