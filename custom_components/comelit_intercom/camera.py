@@ -15,10 +15,11 @@ from homeassistant.components.camera import Camera, CameraEntityCapabilities, Ca
 from homeassistant.components.camera.webrtc import (
     WebRTCAnswer,
     WebRTCCandidate,
+    WebRTCClientConfiguration,
     WebRTCError,
     WebRTCSendMessage,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_platform
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -36,6 +37,7 @@ from .entity import ComelitEntity
 from .models import Camera as CameraModel
 from .models import PushEvent
 from .placeholder import PLACEHOLDER_JPEG
+from .relay import turn_ice_server
 from .snapshot import INITIAL_STILL_SETTLE
 
 _LOGGER = logging.getLogger(__name__)
@@ -200,6 +202,14 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self._snapshot_task: asyncio.Task[bytes | None] | None = None
         self._hangup_task: asyncio.Task[None] | None = None
         self._stream_hangup_task: asyncio.Task[None] | None = None
+
+    @callback
+    def _async_get_webrtc_client_configuration(self) -> WebRTCClientConfiguration:
+        """Add this entry's temporary relay credential before HA adds global ICE."""
+        config = super()._async_get_webrtc_client_configuration()
+        if server := turn_ice_server(self.coordinator.config_entry.options, self._entry_id):
+            config.configuration.ice_servers.append(server)
+        return config
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:

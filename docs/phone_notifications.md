@@ -66,10 +66,29 @@ The HA app connection and the WebRTC media connection are separate. A reachable
 dashboard does not establish that video or voice can cross the two networks.
 The integration forwards HA's current ICE servers to both the client and the
 go2rtc server, including short-lived TURN credentials when HA supplies them.
-It does not open router ports or store a separate relay password.
+It does not open router ports automatically.
 
 Test Live view and Talk with Wi-Fi off, then repeat a real ring and Answer.
 An ICE failure means media could not find a path. STUN can establish a direct
 path on many networks; restrictive carrier/home NAT may require a TURN relay.
 Use HA's standard WebRTC configuration or its configured Home Assistant Link
 relay for that case. Do not expose the go2rtc debug API for remote media.
+
+
+### Entry-scoped authenticated TLS relay
+
+For your own coturn relay, configure its TLS URL and shared secret in the
+Comelit entry options. For example, `turns:relay.example:5349?transport=tcp`.
+The secret must be a randomly generated value of at least 32 characters and
+match coturn's TURN REST authentication setting. HA keeps it locally and issues
+credentials valid for ten minutes to each browser/app peer. An empty secret
+field preserves the saved secret; clearing the relay URL removes both values.
+The integration still includes HA's global ICE servers.
+
+The relay must have a trusted certificate for that hostname and enforce
+authentication, resource limits and a peer allowlist. Keep its administration
+private and isolate it from other LAN services. A dynamic public address needs
+both working dynamic DNS and an updater for coturn's public/private address
+mapping. Certificate renewal and software security updates are part of running
+the service. Verify actual relay media and a cellular call; a TLS handshake or
+configuration check alone does not establish a working path.

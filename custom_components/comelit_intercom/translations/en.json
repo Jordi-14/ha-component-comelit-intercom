@@ -105,14 +105,21 @@
           "incoming_call_sensor": "External doorbell sensor (optional)",
           "record_on_ring": "Record a finite clip on a native ring (starts passive video)",
           "record_audio": "Include audio in automatic ring clips",
-          "ring_clip_duration": "Ring clip duration (1–120 seconds)"
+          "ring_clip_duration": "Ring clip duration (1–120 seconds)",
+          "turn_server": "Private TURN relay TLS URL",
+          "turn_shared_secret": "TURN relay shared secret"
         },
         "data_description": {
           "video_quality": "Compatible preserves existing resolutions. Maximum requests 1024x608 at 25 fps (reported by the Comelit app for MT-6741W); actual output depends on panel/firmware. Return to Compatible if video stops.",
           "microphone_gain": "Boost only the microphone sent to the entrance. Original preserves the signal; +6 dB doubles its amplitude. Reduce the gain if speech distorts.",
-          "protocol_profile": "6741W uses the captured short answer; 6701W uses its padded SETUP_ACK."
+          "protocol_profile": "6741W uses the captured short answer; 6701W uses its padded SETUP_ACK.",
+          "turn_server": "For a self-hosted relay: turns:relay.example:5349?transport=tcp. Leave empty to use only HA’s standard ICE settings.",
+          "turn_shared_secret": "The relay’s random shared secret (at least 32 characters). It stays on HA; clients receive temporary credentials. Leave blank to keep the current secret."
         }
       }
+    },
+    "error": {
+      "invalid_turn": "Enter a TLS TURN URL ending in ?transport=tcp and a shared secret of at least 32 characters."
     }
   },
   "config": {

@@ -45,6 +45,7 @@ from .exceptions import (
     ConnectionComelitError as ComelitConnectionError,
 )
 from .provisioning import provision_user
+from .relay import CONF_TURN_SECRET, CONF_TURN_SERVER, validate_turn_server
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -368,6 +369,7 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> config_entries.ConfigFlowResult:
         """Show the options form."""
+        errors: dict[str, str] = {}
         if user_input is not None:
             option_keys = {
                 "incoming_call_sensor",
@@ -383,13 +385,31 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
                 "ring_video",
                 "shared_panel_mode",
                 "multi_entrance",
+                CONF_TURN_SERVER,
+                CONF_TURN_SECRET,
             }
             options = {
                 key: value for key, value in {**self._config_entry.options, **user_input}.items() if key in option_keys
             }
             if not user_input.get("incoming_call_sensor"):
                 options.pop("incoming_call_sensor", None)
-            return self.async_create_entry(title="", data=options)
+            try:
+                server = str(options.get(CONF_TURN_SERVER, "")).strip()
+                if server:
+                    options[CONF_TURN_SERVER] = validate_turn_server(server)
+                    secret = str(user_input.get(CONF_TURN_SECRET, "")).strip() or str(
+                        self._config_entry.options.get(CONF_TURN_SECRET, "")
+                    )
+                    if len(secret) < 32:
+                        raise ValueError("Relay secret too short")
+                    options[CONF_TURN_SECRET] = secret
+                else:
+                    options.pop(CONF_TURN_SERVER, None)
+                    options.pop(CONF_TURN_SECRET, None)
+            except ValueError:
+                errors["base"] = "invalid_turn"
+            else:
+                return self.async_create_entry(title="", data=options)
 
         label_1 = self._config_entry.options.get(CONF_CAMERA_LABEL_1) or DEFAULT_CAMERA_LABEL_1
         label_2 = self._config_entry.options.get(CONF_CAMERA_LABEL_2) or DEFAULT_CAMERA_LABEL_2
@@ -435,6 +455,11 @@ class ComelitLocalOptionsFlow(config_entries.OptionsFlowWithReload):
                     vol.Required(
                         "multi_entrance", default=self._config_entry.options.get("multi_entrance", False)
                     ): bool,
+                    vol.Optional(CONF_TURN_SERVER, default=self._config_entry.options.get(CONF_TURN_SERVER, "")): str,
+                    vol.Optional(CONF_TURN_SECRET, default=""): selector.TextSelector(
+                        selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                    ),
                 }
             ),
+            errors=errors,
         )

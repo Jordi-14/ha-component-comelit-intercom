@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0b18
+
+- Support an entry-scoped TLS TURN relay with short-lived coturn REST credentials. The shared secret remains on HA and is never included in the camera client configuration.
+- Add validated relay URL and password-style secret fields, preserve an existing secret when the field is left blank, and redact relay secrets from diagnostics.
+- Preserve HA's global ICE configuration alongside the entry's relay for both browser and Companion microphone peers.
+
 ## 2.0.0b17
 
 - Forward HA's current STUN/TURN configuration to every go2rtc video and native-microphone peer, matching HA's built-in provider. The previous raw SDP offer left the managed media server without ICE servers and could fail outside Wi-Fi.

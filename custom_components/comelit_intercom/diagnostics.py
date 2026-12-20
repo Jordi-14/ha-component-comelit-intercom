@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from .const import CONF_VIDEO_QUALITY, DEFAULT_VIDEO_QUALITY
 from .coordinator import ComelitLocalConfigEntry
 
-REDACT_KEYS = {"token", "password"}
+REDACT_KEYS = {"token", "password", "turn_shared_secret"}
 
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: ComelitLocalConfigEntry) -> dict[str, Any]:
