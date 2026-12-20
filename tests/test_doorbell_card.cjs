@@ -137,3 +137,18 @@ test('leaving an unanswered native view preserves the invitation for other stati
  const s=setup();s.card._state='ringing';await s.card._view();s.card._leave();
  assert.equal(s.card._pc,null);assert.equal(s.calls.length,1);assert.equal(s.calls[0][2].entity_id,'button.start');
 });
+
+test('a live ring is shown when the Mac clock is behind HA',()=>{
+ const s=setup();s.hass.states['event.ring']={state:new Date(Date.now()+300000).toISOString(),attributes:{event_type:'ring'}};
+ s.card.hass=s.hass;assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');
+});
+test('server ring health recovers the current invitation without browser wall-clock comparisons',()=>{
+ const s=setup();s.card._syncRingHealth({ring_pending:true,ring_id:'one',ring_age:3});assert.equal(s.card._state,'ringing');
+ s.card._syncRingHealth({ring_pending:true,ring_id:'one',ring_age:35});assert.equal(s.card._state,'ended');
+});
+test('server polling does not redisplay a locally dismissed ring but accepts the next one',async()=>{
+ const s=setup();s.card._syncRingHealth({ring_pending:true,ring_id:'one',ring_age:3});await s.card._dismiss();
+ s.card._syncRingHealth({ring_pending:true,ring_id:'one',ring_age:5});assert.equal(s.card._state,'idle');
+ s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};s.card.hass=s.hass;
+ assert.equal(s.card._state,'ringing');
+});

@@ -6,6 +6,8 @@ class ComelitDoorbellCard extends HTMLElement {
     this._config = null;
     this._state = "idle";
     this._lastEventTs = null;
+    this._healthRingId = null;
+    this._dismissedEventTs = null;
     this._pc = null;
     this._unsub = null;
     this._micStream = null;
@@ -75,6 +77,7 @@ class ComelitDoorbellCard extends HTMLElement {
 
   _leave() {
     const active = this._participating() && this._state !== "ringing";
+    if (this._state === "ringing") this._dismissedEventTs = this._lastEventTs;
     this._finishLocal("Idle", "idle");
     if (active) this._callStop().catch(() => {});
   }
@@ -95,11 +98,28 @@ class ComelitDoorbellCard extends HTMLElement {
   _checkDoorbellState() {
     const event = this._hass?.states?.[this._config?.doorbell_entity];
     if (!event || event.state === this._lastEventTs) return;
+    const initial = this._lastEventTs === null;
     this._lastEventTs = event.state;
-    const age = Date.now() - Date.parse(event.state);
-    if (event.attributes?.event_type !== "ring" || !Number.isFinite(age) || age < 0 || age > 30000) return;
-    // Every fresh ring is a new call, even if a previous card state was stuck.
+    if (event.attributes?.event_type !== "ring" || !Number.isFinite(Date.parse(event.state))) return;
+    // Initial/restored events are checked against server-monotonic health.
+    // Live state changes must not be discarded because the Mac clock differs.
+    if (initial) return;
+    this._dismissedEventTs = null;
     this._finishLocal("Incoming call — choose Answer", "ringing");
+  }
+
+  _syncRingHealth(health) {
+    const live = health?.ring_pending && health.ring_id && Number.isFinite(health.ring_age) && health.ring_age >= 0 && health.ring_age <= 30;
+    if (live) {
+      if (health.ring_id !== this._healthRingId) {
+        this._healthRingId = health.ring_id;
+        if (this._state !== "ringing" && this._dismissedEventTs !== this._lastEventTs) {
+          this._finishLocal("Incoming call — choose Answer", "ringing");
+        }
+      }
+    } else if (this._state === "ringing") {
+      this._finishLocal("Ring ended", "ended");
+    }
   }
 
   async _press(entity) {
@@ -170,6 +190,7 @@ class ComelitDoorbellCard extends HTMLElement {
 
   async _dismiss() {
     const passiveRing = this._state === "ringing";
+    if (passiveRing) this._dismissedEventTs = this._lastEventTs;
     this._finishLocal(passiveRing ? "Dismissed here — other stations can still answer" : "Ending session…", "idle");
     if (passiveRing) return;
     try { await this._callStop(); this._setStatus("Session ended"); }
@@ -213,6 +234,7 @@ class ComelitDoorbellCard extends HTMLElement {
     if (this._polling || !this._connected) return;
     this._polling = true;
     const operation = this._operationGeneration;
+    const wasBusy = this._busy;
     try {
       const result = await this._hass.callWS({
         type: "call_service", domain: "comelit_intercom", service: "session_status",
@@ -224,6 +246,7 @@ class ComelitDoorbellCard extends HTMLElement {
         if (this._health?.session_active && this._participating()) this._observedActive = true;
         else if (this._observedActive) this._finishLocal("Session ended", "ended");
       }
+      if (operation === this._operationGeneration && !wasBusy && !this._busy) this._syncRingHealth(this._health);
       const missingAudio = this._state === "answered" && this._callStartedAt && Date.now() - this._callStartedAt > 15000 && this._health?.audio_packets === 0;
       if (operation === this._operationGeneration) this._audioStalled = !!this._health?.session_active && (this._health.audio_age > 10 || !!missingAudio);
       if (operation === this._operationGeneration && this._audioStalled) {

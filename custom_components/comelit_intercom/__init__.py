@@ -177,6 +177,12 @@ async def _async_handle_session_status(hass: HomeAssistant, call: ServiceCall) -
         "session_active": bool(session and session.active),
         "answered": coordinator._inbound_answered,
         "ring_pending": coordinator.inbound_ring_pending,
+        "ring_age": age(coordinator._last_ring_mono),
+        "ring_id": (
+            f"{coordinator._pending_inbound_ring}:{coordinator._pending_ring_ts}:{coordinator._last_ring_mono}"
+            if coordinator.inbound_ring_pending
+            else None
+        ),
         "listener_active": bool(coordinator._vip_listener and coordinator._vip_listener.is_running),
         "video_age": age(receiver.last_video_packet_at) if receiver else None,
         "audio_age": age(receiver.last_audio_packet_at) if receiver else None,

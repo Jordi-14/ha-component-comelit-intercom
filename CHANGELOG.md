@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0b13
+
+- Show live ring events independently of the browser clock; use server-monotonic invitation age to recover an active ring on page load and clear expired ringing state.
+- Preserve locally dismissed invitations and protect ring display from health responses started during another action.
+
 ## 2.0.0b12
 
 - Keep the established call peer separate from the physical door target in native control packets and acknowledgment matching.

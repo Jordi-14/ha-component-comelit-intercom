@@ -7,7 +7,7 @@ from custom_components.comelit_intercom import _async_handle_reset_connection, _
 
 
 async def test_health_read_reports_actual_source_freshness_without_starting_media():
-    owner = MagicMock()
+    owner = MagicMock(_last_ring_mono=None)
     receiver = MagicMock(
         last_video_packet_at=99.5,
         last_audio_packet_at=5.0,
@@ -32,7 +32,7 @@ async def test_health_read_reports_actual_source_freshness_without_starting_medi
 
 
 async def test_health_when_idle_does_not_invent_fresh_audio_or_video():
-    owner = MagicMock(video_session=None)
+    owner = MagicMock(video_session=None, _last_ring_mono=None, inbound_ring_pending=False)
     entry = MagicMock(runtime_data=owner)
     with patch("custom_components.comelit_intercom._service_target_entries", return_value=[entry]):
         response = await _async_handle_session_status(MagicMock(), MagicMock(data={}))
@@ -64,3 +64,18 @@ async def test_reset_serializes_stop_and_registration_reconnect_and_clears_faile
     owner._notify_video_state_change.assert_awaited_once()
     owner.async_open_door.assert_not_called()
     owner.async_start_video.assert_not_called()
+
+
+async def test_ring_health_uses_server_monotonic_age_and_stable_invitation_identity():
+    owner = MagicMock(video_session=None, _last_ring_mono=97.5, inbound_ring_pending=True)
+    owner._pending_inbound_ring = "SB100001"
+    owner._pending_ring_ts = 42
+    with (
+        patch(
+            "custom_components.comelit_intercom._service_target_entries", return_value=[MagicMock(runtime_data=owner)]
+        ),
+        patch("custom_components.comelit_intercom.time.monotonic", return_value=100),
+    ):
+        response = await _async_handle_session_status(MagicMock(), MagicMock(data={}))
+    assert response["ring_age"] == 2.5
+    assert response["ring_id"] == "SB100001:42:97.5"
