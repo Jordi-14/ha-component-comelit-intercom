@@ -144,7 +144,6 @@ popup:
   hash: '#videoporter'
   config_entry_id: your_entry_id
   doorbell_entity: event.your_doorbell
-  start_entity: button.your_start_video
   image_entity: image.your_last_ring_snapshot
   secure_url: https://your-ha.example/dashboard-all/seguretat#videoporter
   doors:

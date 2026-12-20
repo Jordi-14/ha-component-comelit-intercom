@@ -116,9 +116,6 @@ class ComelitDoorbellCard extends HTMLElement {
       type: "custom:comelit-doorbell-card",
       camera_entity: "camera.comelit_intercom_live_feed",
       doorbell_entity: "event.comelit_intercom_doorbell",
-      start_entity: "button.comelit_intercom_start_video_feed",
-      answer_entity: "button.comelit_intercom_answer_doorbell",
-      stop_entity: "button.comelit_intercom_stop_video_feed",
       image_entity: "image.comelit_intercom_last_ring_snapshot",
     };
   }
@@ -169,11 +166,6 @@ class ComelitDoorbellCard extends HTMLElement {
       client_id: this._clientId, action, ...fields});
   }
 
-  async _press(entity) {
-    if (!entity) throw new Error("Control entity is not configured");
-    await this._hass.callService("button", "press", { entity_id: entity });
-  }
-
   async _view() {
     if (this._busy) return;
     this._consumeNotificationRequest();
@@ -184,7 +176,8 @@ class ComelitDoorbellCard extends HTMLElement {
     this._retryCount = 0;
     this._setStatus("Starting video…");
     try {
-      await this._press(this._config.start_entity);
+      // The camera offer owns receive-only startup and last-viewer cleanup.
+      // A standalone Start button leaves an unowned call if this closes early.
       if (operation !== this._operationGeneration) return;
       this._state = wasRinging ? "ringing" : "viewing";
       this._teardownWebrtc(true);

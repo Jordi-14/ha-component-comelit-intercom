@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
 function setup({capture,deny=false}={}){
- let Card,requests=0,timerId=0;const audio=[],calls=[],timers=new Map(),nodes=new Map();
+ let Card,requests=0,timerId=0;const audio=[],calls=[],offers=[],timers=new Map(),nodes=new Map();
  const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',style:{},disabled:false,attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(){},append(){},prepend(){},play:async()=>{}});return nodes.get(id);};
  const track={enabled:true,stopped:false,stop(){this.stopped=true;}};
  const stream={getAudioTracks:()=>[track],getTracks:()=>[track]};
@@ -28,9 +28,9 @@ function setup({capture,deny=false}={}){
  if(msg.action==='answer'){await hass.callService('comelit_intercom','conversation',{entity_id:'button.answer'});return {owned_by_you:true,occupied:true};}
  if(msg.action==='end'){await hass.callService('comelit_intercom','conversation',{entity_id:'button.stop'});return {};}
  return {session_active:false,connected:true,video_age:null,audio_age:null,owned_by_you:card._owned,occupied:card._owned};
-},connection:{sendMessagePromise:async()=>({}),subscribeMessage:async()=>()=>{}}};
+},connection:{sendMessagePromise:async()=>({}),subscribeMessage:async(_handler,msg)=>{offers.push(msg);return ()=>{};}}};
  card.hass=hass;
- return {card,hass,track,stream,audio,calls,node,timers,context,requests:()=>requests};
+ return {card,hass,track,stream,audio,calls,offers,node,timers,context,requests:()=>requests};
 }
 
 test('idle and HA state updates never request images or microphone access',()=>{
@@ -40,7 +40,7 @@ test('idle and HA state updates never request images or microphone access',()=>{
 test('view-only never captures microphone and negotiates G711 receive audio',async()=>{
  const s=setup();await s.card._view();assert.equal(s.requests(),0);
  assert.equal(s.audio[0].options.direction,'recvonly');assert.deepEqual(Array.from(s.audio[0].codecs,c=>c.mimeType),['audio/PCMA','audio/PCMU']);
- assert.equal(s.calls[0][2].entity_id,'button.start');assert.equal(s.card._state,'viewing');
+ assert.equal(s.calls.length,0);assert.equal(s.offers[0].type,'camera/webrtc/offer');assert.equal(s.card._state,'viewing');
 });
 test('Talk works without any preceding ring and enables microphone after acceptance',async()=>{
  const s=setup();await s.card._answer();assert.equal(s.calls[0][2].entity_id,'button.answer');assert.equal(s.card._state,'answered');assert.equal(s.track.enabled,true);assert.equal(s.requests(),1);
@@ -133,13 +133,13 @@ test('a new ring in the same HA update as old-call idle retains its Answer state
 
 test('dismissing an unanswered native view closes local media without rejecting the visitor',async()=>{
  const s=setup();s.card._state='ringing';await s.card._view();await s.card._dismiss();
- assert.equal(s.card._pc,null);assert.equal(s.calls.length,1);assert.equal(s.calls[0][2].entity_id,'button.start');
+ assert.equal(s.card._pc,null);assert.equal(s.calls.length,0);assert.equal(s.offers.length,1);
  assert.match(s.card._status,/other stations can still answer/);
 });
 
 test('leaving an unanswered native view preserves the invitation for other stations',async()=>{
  const s=setup();s.card._state='ringing';await s.card._view();s.card._leave();
- assert.equal(s.card._pc,null);assert.equal(s.calls.length,1);assert.equal(s.calls[0][2].entity_id,'button.start');
+ assert.equal(s.card._pc,null);assert.equal(s.calls.length,0);assert.equal(s.offers.length,1);
 });
 
 test('a live ring is shown when the Mac clock is behind HA',()=>{
@@ -319,4 +319,11 @@ test('a hidden console defers notification Answer until its controls become visi
  assert.equal(s.requests(),0);assert.equal(s.calls.length,0);assert.equal(new URL(s.context.window.location.href).searchParams.has('comelit_answer'),true);
  s.card.getBoundingClientRect=()=>({width:400,height:500});await s.card._pollHealth();
  assert.equal(s.requests(),1);assert.equal(s.card._state,'answered');
+});
+
+test('closing a receive-only view during offer setup unsubscribes late signaling without a global Stop',async()=>{
+ const s=setup(),d=deferred(),started=deferred();let unsubscribed=0;
+ s.hass.connection.subscribeMessage=async()=>{started.resolve();return d.promise;};
+ const opening=s.card._view();await started.promise;s.card._leave();d.resolve(()=>{unsubscribed++;});await opening;
+ assert.equal(unsubscribed,1);assert.equal(s.card._pc,null);assert.equal(s.requests(),0);assert.equal(s.calls.length,0);
 });

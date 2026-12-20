@@ -1,4 +1,4 @@
-# Test Comelit Intercom 2.0.0b21
+# Test Comelit Intercom 2.0.0b22
 
 Requires **Home Assistant 2026.12.2+** with HA's go2rtc, stream and FFmpeg
 components. HACS/Marketplace installs the integration ZIP; restart HA and
@@ -42,9 +42,6 @@ camera thumbnails or captures your microphone while waiting/viewing.
 type: custom:comelit-doorbell-card
 camera_entity: camera.comelit_intercom_live_feed
 doorbell_entity: event.comelit_intercom_doorbell
-start_entity: button.comelit_intercom_start_video_feed
-answer_entity: button.comelit_intercom_answer_doorbell
-stop_entity: button.comelit_intercom_stop_video_feed
 image_entity: image.comelit_intercom_last_ring_snapshot
 # HTTPS URL of this console, for app contexts without browser microphone access:
 # secure_url: https://your-home-assistant.example/intercom/phone

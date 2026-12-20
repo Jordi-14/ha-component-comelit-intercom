@@ -76,7 +76,7 @@ test('hide then show while live helpers load recovers without waiting for anothe
 
 // Native modal integration tests execute both real card classes with a small DOM.
 function popupSetup({href='https://ha.example/dashboard-all/seguretat',ring=false,loadConsole=true}={}) {
- const registry=new Map(),waiting=new Map(),listeners=new Map(),timers=new Map(),calls=[];let requests=0,ended=0;
+ const registry=new Map(),waiting=new Map(),listeners=new Map(),timers=new Map(),calls=[],offers=[];let requests=0,ended=0;
  let context;
  const dispatch=(name,event={})=>{for(const fn of [...(listeners.get(name)||[])])if(listeners.get(name)?.has(fn))fn(event);};
  const current={href};const history=[{href,state:{}}];let at=0;
@@ -118,7 +118,7 @@ function popupSetup({href='https://ha.example/dashboard-all/seguretat',ring=fals
    if(msg.action==='answer'){owned=true;active=true;calls.push(['answer']);}
    if(msg.action==='end'){owned=false;active=false;ended++;}
    return {connected:true,session_active:active,occupied:owned,owned_by_you:owned,ring_pending:!!ring&&!owned,ring_id:ring||null,ring_age:2,audio_age:0,audio_packets:1};
-  },connection:{sendMessagePromise:async()=>({}),subscribeMessage:async()=>()=>{}}};
+  },connection:{sendMessagePromise:async()=>({}),subscribeMessage:async(_handler,msg)=>{offers.push(msg);active=true;return ()=>{};}}};
  class TestURL extends URL {static createObjectURL(){return 'blob:test';}static revokeObjectURL(){}}
  context=vm.createContext({console:{warn(){},info(){}},HTMLElement:Element,document,window,URL:TestURL,Date,AbortController,CustomEvent:Event,
   customElements:{get:name=>registry.get(name),define(name,cls){registry.set(name,cls);waiting.get(name)?.();},whenDefined:name=>registry.has(name)?Promise.resolve():new Promise(resolve=>waiting.set(name,resolve))},
@@ -135,14 +135,14 @@ function popupSetup({href='https://ha.example/dashboard-all/seguretat',ring=fals
  card.setConfig({camera_entity:'camera.test',popup:{hash:'#videoporter',path:'/dashboard-all/seguretat',title:'Videoporter',config_entry_id:'entry-one',
   doorbell_entity:'event.ring',start_entity:'button.start',image_entity:'image.ring',doors:[]}});
  card.hass=hass;card.isConnected=true;card.connectedCallback();
- return {card,hass,window,document,dispatch,load,track,calls,timers,requests:()=>requests,ended:()=>ended};
+ return {card,hass,window,document,dispatch,load,track,calls,offers,timers,requests:()=>requests,ended:()=>ended};
 }
 const settlePopup=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
 
 test('tile opens one receive-only modal; another HA update cannot duplicate it',async()=>{
  const s=popupSetup();await s.card._openControls(true,true);const dialog=s.card._dialog;
- assert.ok(dialog);assert.equal(dialog._card._state,'viewing');assert.equal(s.requests(),0);assert.equal(s.calls.length,1);
- s.card.hass=s.hass;await settlePopup();assert.equal(s.card._dialog,dialog);assert.equal(s.calls.length,1);
+ assert.ok(dialog);assert.equal(dialog._card._state,'viewing');assert.equal(s.requests(),0);assert.equal(s.calls.length,0);assert.equal(s.offers.length,1);
+ s.card.hass=s.hass;await settlePopup();assert.equal(s.card._dialog,dialog);assert.equal(s.calls.length,0);assert.equal(s.offers.length,1);
  dialog.close();assert.equal(s.card._dialog,null);assert.equal(s.ended(),0);assert.equal(new URL(s.window.location.href).hash,'');
 });
 test('closing a conversation modal stops mic tracks and sends owner End exactly once',async()=>{
@@ -180,4 +180,11 @@ test('an explicit tile click stays receive-only even with a leftover Answer quer
  const ring=new Date().toISOString();const s=popupSetup({ring,href:`https://ha.example/dashboard-all/seguretat?comelit_answer=${encodeURIComponent(ring)}&comelit_entry=entry-one`});
  await s.card._openControls(true,true);assert.equal(s.requests(),0);assert.equal(s.card._dialog._card._state,'ringing');
  s.card._dialog.close();assert.equal(new URL(s.window.location.href).searchParams.has('comelit_answer'),false);
+});
+
+test('closing after mount but before health returns cannot begin a late manual view',async()=>{
+ const s=popupSetup(),d=deferred();s.hass.callWS=()=>d.promise;
+ const opening=s.card._openControls(true,true);await settlePopup();assert.ok(s.card._dialog._card);
+ s.card._dialog.close();d.resolve({connected:true,session_active:false,ring_pending:false});await opening;
+ assert.equal(s.card._dialog,null);assert.equal(s.offers.length,0);assert.equal(s.requests(),0);assert.equal(s.calls.length,0);
 });
