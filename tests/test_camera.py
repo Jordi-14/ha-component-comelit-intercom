@@ -46,6 +46,7 @@ def camera() -> ComelitIntercomCamera:
     coordinator.async_ensure_video = AsyncMock(return_value=False)
     coordinator.async_stop_video = AsyncMock()
     coordinator.inbound_ring_pending = False
+    coordinator.conversation.connection = None
     cam = ComelitIntercomCamera(coordinator, "test_entry")
     return cam
 

@@ -24,7 +24,11 @@ function setup({capture,deny=false}={}){
  });
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../custom_components/comelit_intercom/www/comelit-doorbell-card.js'),'utf8'),context);
  const card=new Card();card.setConfig({camera_entity:'camera.intercom',doorbell_entity:'event.ring',start_entity:'button.start',answer_entity:'button.answer',stop_entity:'button.stop',doors:[]});
- const hass={states:{'camera.intercom':{state:'idle'},'event.ring':{state:'unknown',attributes:{}}},callService:async(...a)=>{calls.push(a);},callWS:async()=>({response:{session_active:false,connected:true,video_age:null,audio_age:null}}),connection:{sendMessagePromise:async()=>({}),subscribeMessage:async()=>()=>{}}};
+ const hass={states:{'camera.intercom':{state:'idle'},'event.ring':{state:'unknown',attributes:{}}},callService:async(...a)=>{calls.push(a);},callWS:async msg=>{
+ if(msg.action==='answer'){await hass.callService('comelit_intercom','conversation',{entity_id:'button.answer'});return {owned_by_you:true,occupied:true};}
+ if(msg.action==='end'){await hass.callService('comelit_intercom','conversation',{entity_id:'button.stop'});return {};}
+ return {session_active:false,connected:true,video_age:null,audio_age:null,owned_by_you:card._owned,occupied:card._owned};
+},connection:{sendMessagePromise:async()=>({}),subscribeMessage:async()=>()=>{}}};
  card.hass=hass;
  return {card,hass,track,stream,audio,calls,node,timers,context,requests:()=>requests};
 }
@@ -84,7 +88,7 @@ test('health polling only reads status and ends an orphaned microphone session',
 });
 test('a stale health reply cannot terminate a newer operation',async()=>{
  const s=setup(),d=deferred();s.card._connected=true;s.card._observedActive=true;s.hass.callWS=()=>d.promise;
- const pending=s.card._pollHealth();s.card._operationGeneration++;s.card._state='answered';d.resolve({response:{session_active:false}});await pending;assert.equal(s.card._state,'answered');
+ const pending=s.card._pollHealth();s.card._operationGeneration++;s.card._state='answered';d.resolve({session_active:false});await pending;assert.equal(s.card._state,'answered');
 });
 test('door controls dispatch the configured lock and actuator separately',async()=>{
  const s=setup();await s.card._openDoor({name:'Exterior door',entity:'lock.exterior'});await s.card._openDoor({name:'Interior door',entity:'lock.interior'});
@@ -111,13 +115,13 @@ test('blocked browser playback provides an explicit user gesture recovery contro
 
 test('stalled source audio is visible and mutes a conversation microphone',async()=>{
  const s=setup();await s.card._answer();s.card._connected=true;
- s.hass.callWS=async()=>({response:{session_active:true,connected:true,video_age:0.1,audio_age:15,microphone_frames:100}});
+ s.hass.callWS=async()=>({owned_by_you:s.card._owned,occupied:s.card._owned,session_active:true,connected:true,video_age:0.1,audio_age:15,microphone_frames:100});
  await s.card._pollHealth();assert.equal(s.track.enabled,false);assert.match(s.card._status,/Entrance audio stalled/);
 });
 
 test('an accepted call that never receives source audio also exposes the failure',async()=>{
  const s=setup();await s.card._answer();s.card._connected=true;s.card._callStartedAt=Date.now()-20000;
- s.hass.callWS=async()=>({response:{session_active:true,connected:true,video_age:0.1,audio_age:null,audio_packets:0,microphone_frames:100}});
+ s.hass.callWS=async()=>({owned_by_you:s.card._owned,occupied:s.card._owned,session_active:true,connected:true,video_age:0.1,audio_age:null,audio_packets:0,microphone_frames:100});
  await s.card._pollHealth();assert.equal(s.track.enabled,false);assert.match(s.card._status,/Entrance audio stalled/);
 });
 
@@ -163,7 +167,7 @@ function notification(s, ring, entry='entry-one') {
 function incoming(s, ring) {
  s.hass.states['event.ring']={state:ring,attributes:{event_type:'ring'}};
  s.card.hass=s.hass;
- s.hass.callWS=async()=>({response:{session_active:true,connected:true,ring_pending:true,ring_id:ring,ring_age:4,audio_packets:1,audio_age:.1}});
+ const transport=s.hass.callWS; s.hass.callWS=async msg=>msg.action==='status'?{owned_by_you:s.card._owned,occupied:s.card._owned,session_active:true,connected:true,ring_pending:!s.card._owned,ring_id:ring,ring_age:4,audio_packets:1,audio_age:.1}:transport(msg);
 }
 test('notification Answer consumes its URL once and answers only the current native ring',async()=>{
  const s=setup(),ring=new Date().toISOString();incoming(s,ring);notification(s,ring);
@@ -174,7 +178,7 @@ test('notification Answer consumes its URL once and answers only the current nat
 });
 test('an expired notification never falls back to a manual Talk call',async()=>{
  const s=setup(),ring=new Date().toISOString();incoming(s,ring);notification(s,ring);
- s.hass.callWS=async()=>({response:{session_active:false,connected:true,ring_pending:false,ring_age:40,ring_id:null}});
+ s.hass.callWS=async()=>({owned_by_you:s.card._owned,occupied:s.card._owned,session_active:false,connected:true,ring_pending:false,ring_age:40,ring_id:null});
  await s.card._pollHealth();assert.equal(s.calls.length,0);assert.equal(s.requests(),0);assert.match(s.card._status,/call has ended/);
 });
 test('an older notification cannot answer a newer visitor',async()=>{
@@ -279,4 +283,21 @@ test('secure browsers keep browser microphone capture even when an app bridge ex
 test('a native stop error cannot prevent video cleanup and backend End',async()=>{
  const s=setup({deny:true}),app=nativeMic(s);await s.card._answer();await settleNative();app.external.fireMessage=()=>{throw new Error('bridge unavailable');};await s.card._dismiss();
  assert.equal(s.card._pc,null);assert.equal(s.calls.at(-1)[2].entity_id,'button.stop');
+});
+
+test('ring arriving during live viewing preserves the video peer and never acquires a microphone',async()=>{
+ const s=setup();await s.card._view();const pc=s.card._pc;
+ incoming(s,new Date().toISOString());assert.equal(s.card._pc,pc);assert.equal(s.card._state,'ringing');assert.equal(s.requests(),0);
+});
+test('a spectator closing a view never sends a global End',async()=>{
+ const s=setup();await s.card._view();s.card._occupied=true;await s.card._dismiss();
+ assert.equal(s.card._pc,null);assert.equal(s.calls.filter(c=>c[2].entity_id==='button.stop').length,0);
+});
+test('an occupied conversation is visible and disables Talk for spectators',async()=>{
+ const s=setup();s.card._connected=true;s.hass.callWS=async()=>({occupied:true,owned_by_you:false,session_active:true,ring_pending:false});
+ await s.card._pollHealth();assert.equal(s.node('answer-btn').disabled,true);assert.match(s.card._status,/another device/);assert.equal(s.requests(),0);
+});
+test('server ownership rejection never requests the browser microphone',async()=>{
+ const s=setup();const transport=s.hass.callWS;s.hass.callWS=async msg=>{if(msg.action==='answer')throw new Error('Already answered elsewhere');return transport(msg);};
+ await s.card._answer();assert.equal(s.requests(),0);assert.equal(s.card._owned,false);assert.match(s.card._status,/elsewhere/);
 });

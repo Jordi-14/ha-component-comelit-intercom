@@ -164,3 +164,40 @@ reset_connection:
       selector:
         config_entry:
           integration: comelit_intercom
+
+phone_notification:
+  name: Send phone intercom notification
+  description: Send an immediate text alert and quietly add the current ring photo. Used by the phone blueprint.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        text:
+    action:
+      required: true
+      selector:
+        select:
+          options: [ring, dismiss]
+    notify_service:
+      required: true
+      selector:
+        text:
+    ring_event:
+      required: true
+      selector:
+        text:
+    doorbell_entity:
+      selector:
+        entity:
+          domain: event
+    image_entity:
+      selector:
+        entity:
+          domain: image
+    dashboard_url:
+      selector:
+        text:
+    notification_style:
+      selector:
+        select:
+          options: [normal, prominent]

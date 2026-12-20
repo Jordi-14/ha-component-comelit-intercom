@@ -141,6 +141,11 @@ def _make_coordinator(*, with_client: bool = False) -> ComelitLocalCoordinator:
     session = MagicMock(put=MagicMock(return_value=transport), delete=MagicMock(return_value=transport))
     hass.data = {"go2rtc": MagicMock(session=session, url="http://127.0.0.1:1984")}
     coordinator = ComelitLocalCoordinator.__new__(ComelitLocalCoordinator)
+    from custom_components.comelit_intercom.conversation import Conversation
+    from custom_components.comelit_intercom.phone import PhoneNotifications
+
+    coordinator.conversation = Conversation(coordinator)
+    coordinator.phone_notifications = PhoneNotifications(coordinator)
     coordinator.hass = hass
     coordinator.host = "127.0.0.1"
     coordinator.port = 64100
@@ -1748,6 +1753,10 @@ class TestOnRingDuringVideo:
     def test_warm_frame_updates_snapshot(self):
         coord, events = self._coord_with_events()
         session = MagicMock()
+        import time
+
+        session.entrance_address = "SB100001"
+        session.rtp_receiver.last_video_packet_at = time.monotonic()
         session.rtp_receiver.latest_frame = b"\xff\xd8warm"
         coord._video_session = session
         coord._on_ring_during_video("SB100001", 0x27EEAB1C)

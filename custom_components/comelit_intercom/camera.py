@@ -30,8 +30,12 @@ if TYPE_CHECKING:
 
     from .video_call import VideoCallSession
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
+from homeassistant.components.websocket_api import current_connection
+
 from .camera_utils import get_rtsp_url
 from .const import CONF_MICROPHONE_GAIN, DEFAULT_MICROPHONE_GAIN, DOMAIN, MANUFACTURER, MICROPHONE_GAIN_PROFILES
+from .conversation import audio_sends
 from .coordinator import ComelitLocalConfigEntry, ComelitLocalCoordinator, go2rtc_endpoint
 from .entity import ComelitEntity
 from .models import Camera as CameraModel
@@ -460,8 +464,24 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         WebRTC candidate" and killed the session (observed live 2026-08-27).
         """
         microphone_only = _microphone_only_offer(offer_sdp)
+        microphone = audio_sends(offer_sdp)
+        connection = current_connection.get()
+        if connection is not None and not connection.user.permissions.check_entity(
+            self.entity_id, POLICY_CONTROL if microphone else POLICY_READ
+        ):
+            send_message(WebRTCError(code="not_authorized", message="Intercom media permission required"))
+            return
+        ownership = self.coordinator.conversation
+        if microphone:
+            if not ownership.authorize_microphone(current_connection.get(), offer_sdp, microphone_only):
+                send_message(
+                    WebRTCError(code="conversation_owned", message="Only the answering device can transmit audio")
+                )
+                return
+            ownership.attach_microphone(session_id, lambda: self.close_webrtc_session(session_id))
         microphone_session = self._matching_session() if microphone_only else None
         if microphone_only and not _can_send_microphone(microphone_session):
+            ownership.detach_microphone(session_id)
             send_message(
                 WebRTCError(code="conversation_required", message="Use Talk or Answer before enabling the microphone")
             )
@@ -498,8 +518,9 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                 f"{base_url}/api/ws?src={name}",
                 timeout=aiohttp.ClientWSTimeout(ws_close=5.0),
             )
-            if microphone_only and (
-                self._matching_session() is not microphone_session or not _can_send_microphone(microphone_session)
+            if (microphone and not ownership.microphone_active(session_id)) or (
+                microphone_only
+                and (self._matching_session() is not microphone_session or not _can_send_microphone(microphone_session))
             ):
                 await ws.close()
                 self._pending_candidates.pop(session_id, None)
@@ -587,6 +608,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
             _LOGGER.debug("Failed to forward candidate for session %s", session_id, exc_info=True)
 
     def _release_viewer_intent(self, session_id: str) -> None:
+        self.coordinator.conversation.detach_microphone(session_id)
         intent = self._viewer_intents.pop(session_id, None)
         if intent is not None:
             self.coordinator._viewer_intents.discard(intent)
@@ -636,7 +658,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         alone — hanging those up would cut the visitor off.
         """
         await asyncio.sleep(VIEWER_HANGUP_DELAY)
-        if self._webrtc_sessions or self._pending_candidates:
+        if self._webrtc_sessions or self._pending_candidates or self.coordinator.conversation.connection is not None:
             return
         self._viewer_started_video = False
         if self.coordinator.video_session is None or self.coordinator.inbound_ring_pending:
@@ -688,7 +710,12 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
             await asyncio.sleep(STREAM_IDLE_POLL)
         else:
             return
-        if self._webrtc_sessions or self._pending_candidates or self.coordinator.inbound_ring_pending:
+        if (
+            self._webrtc_sessions
+            or self._pending_candidates
+            or self.coordinator.inbound_ring_pending
+            or self.coordinator.conversation.connection is not None
+        ):
             return
         _LOGGER.debug("No RTSP clients left — ending intercom call started for stream consumer")
         self.coordinator.request_video_stop(by_user=False)

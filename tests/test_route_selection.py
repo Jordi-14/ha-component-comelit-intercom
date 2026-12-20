@@ -26,6 +26,11 @@ def _close_coro(_hass, coro, _name):
 def _make_route_coordinator() -> ComelitLocalCoordinator:
     """Coordinator preconfigured for camera-slot tracking tests."""
     coordinator = ComelitLocalCoordinator.__new__(ComelitLocalCoordinator)
+    from custom_components.comelit_intercom.conversation import Conversation
+    from custom_components.comelit_intercom.phone import PhoneNotifications
+
+    coordinator.conversation = Conversation(coordinator)
+    coordinator.phone_notifications = PhoneNotifications(coordinator)
     coordinator.hass = MagicMock()
     coordinator.host = "127.0.0.1"
     coordinator.port = 64100

@@ -6,6 +6,7 @@ import logging
 import time
 
 from homeassistant.components.button import ButtonEntity
+from homeassistant.components.websocket_api import current_connection
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -138,6 +139,7 @@ class ComelitStopVideoButton(ComelitEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Stop intercom video when pressed."""
         _LOGGER.info("Stopping intercom video")
+        self.coordinator.conversation.require_owner(current_connection.get())
         try:
             self.coordinator.request_video_stop()
             await self.coordinator.async_stop_video()
@@ -162,6 +164,7 @@ class ComelitAnswerDoorbellButton(ComelitEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Start two-way audio for the active inbound call."""
         _LOGGER.info("Answering doorbell — starting audio")
+        self.coordinator.conversation.require_owner(current_connection.get())
         try:
             if not await self.coordinator.async_answer_inbound():
                 raise VideoCallError("The intercom did not accept the audio connection")

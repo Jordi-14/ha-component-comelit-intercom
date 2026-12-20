@@ -33,6 +33,9 @@ class ComelitDoorbellCard extends HTMLElement {
     this._health = null;
     this._audioStalled = false;
     this._status = "Idle";
+    this._clientId = globalThis.crypto?.randomUUID?.() ?? `console-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    this._owned = false;
+    this._occupied = false;
     this._notificationRequest = null;
     this._doorBusy = new Set();
     this._previewUrl = null;
@@ -100,7 +103,7 @@ class ComelitDoorbellCard extends HTMLElement {
 
   _leave() {
     this._consumeNotificationRequest();
-    const active = this._participating() && this._state !== "ringing";
+    const active = this._owned;
     if (this._state === "ringing") this._dismissedEventTs = this._lastEventTs;
     this._finishLocal("Idle", "idle");
     if (active) this._callStop().catch(() => {});
@@ -130,7 +133,7 @@ class ComelitDoorbellCard extends HTMLElement {
     // Live state changes must not be discarded because the Mac clock differs.
     if (initial) return;
     this._dismissedEventTs = null;
-    this._finishLocal("Incoming call — choose Answer", "ringing");
+    this._incomingRing();
   }
 
   _syncRingHealth(health) {
@@ -139,12 +142,31 @@ class ComelitDoorbellCard extends HTMLElement {
       if (health.ring_id !== this._healthRingId) {
         this._healthRingId = health.ring_id;
         if (this._state !== "ringing" && this._dismissedEventTs !== this._lastEventTs) {
-          this._finishLocal("Incoming call — choose Answer", "ringing");
+          this._incomingRing();
         }
       }
     } else if (this._state === "ringing") {
       this._finishLocal("Ring ended", "ended");
     }
+  }
+
+  _incomingRing() {
+    ++this._operationGeneration;
+    this._busy = false;
+    this._owned = false;
+    this._occupied = false;
+    this._micWanted = false;
+    this._micStream?.getTracks().forEach((track) => track.stop());
+    this._micStream = null;
+    this._stopAppMicrophone();
+    this._state = "ringing";
+    this._setStatus("Incoming call — choose Answer");
+    this._updateView();
+  }
+
+  _conversation(action, fields = {}) {
+    return this._hass.callWS({type: "comelit_intercom/conversation", entity_id: this._config.camera_entity,
+      client_id: this._clientId, action, ...fields});
   }
 
   async _press(entity) {
@@ -165,7 +187,7 @@ class ComelitDoorbellCard extends HTMLElement {
       await this._press(this._config.start_entity);
       if (operation !== this._operationGeneration) return;
       this._state = wasRinging ? "ringing" : "viewing";
-      this._teardownWebrtc();
+      this._teardownWebrtc(true);
       await this._startWebrtc();
     } catch (error) {
       if (operation === this._operationGeneration) this._finishLocal(`Video failed: ${error.message}`, "failed");
@@ -174,7 +196,7 @@ class ComelitDoorbellCard extends HTMLElement {
     }
   }
 
-  async _answer() {
+  async _answer(expectedRing = undefined) {
     if (this._busy) return;
     if (this._needsSecureMicrophone()) {
       this._setStatus("Open the secure intercom below to use your microphone.");
@@ -189,8 +211,12 @@ class ComelitDoorbellCard extends HTMLElement {
     this._retryCount = 0;
     this._setStatus(previous === "ringing" ? "Answering…" : "Starting conversation…");
     try {
-      await this._press(this._config.answer_entity);
-      if (operation !== this._operationGeneration) return;
+      const status = await this._conversation("status");
+      const ring = expectedRing === undefined ? status.ring_id ?? null : expectedRing;
+      await this._conversation("answer", {ring_id: ring, native_microphone: !navigator.mediaDevices?.getUserMedia && !!this._appMicrophone()});
+      this._owned = true;
+      this._occupied = true;
+      if (operation !== this._operationGeneration) { this._callStop().catch(() => {}); return; }
       this._state = "answered";
       this._callStartedAt = Date.now();
       this._micWanted = true;
@@ -222,7 +248,7 @@ class ComelitDoorbellCard extends HTMLElement {
 
   async _dismiss() {
     this._consumeNotificationRequest();
-    const passiveRing = this._state === "ringing";
+    const passiveRing = this._state === "ringing" && !this._owned;
     if (passiveRing) this._dismissedEventTs = this._lastEventTs;
     this._finishLocal(passiveRing ? "Dismissed here — other stations can still answer" : "Ending session…", "idle");
     if (passiveRing) return;
@@ -230,7 +256,11 @@ class ComelitDoorbellCard extends HTMLElement {
     catch (error) { this._setStatus(`Stop failed: ${error.message}`); }
   }
 
-  async _callStop() { await this._press(this._config.stop_entity); }
+  async _callStop() {
+    if (!this._owned) return;
+    this._owned = false;
+    await this._conversation("end");
+  }
 
   async _reset() {
     this._consumeNotificationRequest();
@@ -301,7 +331,7 @@ class ComelitDoorbellCard extends HTMLElement {
       this._setStatus("That call has ended. Choose Talk to start a new conversation.");
       return;
     }
-    await this._answer();
+    await this._answer(health.ring_id);
   }
 
   _needsSecureMicrophone() {
@@ -397,12 +427,22 @@ class ComelitDoorbellCard extends HTMLElement {
     const operation = this._operationGeneration;
     const wasBusy = this._busy;
     try {
-      const result = await this._hass.callWS({
-        type: "call_service", domain: "comelit_intercom", service: "session_status",
-        service_data: this._serviceData(), return_response: true,
-      });
+      const health = await this._conversation("status");
+      const result = {response: health};
       if (!this._connected) return;
       this._health = result.response;
+      this._occupied = !!this._health?.occupied;
+      if (operation === this._operationGeneration && this._owned && !this._health?.owned_by_you) {
+        this._owned = false;
+        this._setMicEnabled(false);
+        this._micStream?.getTracks().forEach((track) => track.stop());
+        this._state = this._health?.ring_pending ? "ringing" : this._pc ? "viewing" : "ended";
+        this._setStatus("Conversation ended or answered elsewhere");
+      }
+      if (this._occupied && !this._owned && !this._busy) {
+        if (this._state === "ringing") this._state = this._pc ? "viewing" : "idle";
+        this._setStatus("Answered on another device — viewing only");
+      }
       if (operation === this._operationGeneration) {
         if (this._health?.session_active && this._participating()) this._observedActive = true;
         else if (this._observedActive) this._finishLocal("Session ended", "ended");
@@ -549,7 +589,7 @@ class ComelitDoorbellCard extends HTMLElement {
       await new Promise((resolve) => setTimeout(resolve, 500));
       if (generation !== this._connectionGeneration) return;
       const inline = earlyCandidates.map((c) => `a=${c}\r\n`).join("");
-      const offerSdp = pc.localDescription.sdp + inline;
+      const offerSdp = pc.localDescription.sdp + inline + `a=x-comelit-client:${this._clientId}\r\n`;
       offerSent = true;
       console.info("comelit-doorbell: sending offer,", earlyCandidates.length, "inline candidates");
 
@@ -638,7 +678,7 @@ class ComelitDoorbellCard extends HTMLElement {
     }, 2000);
   }
 
-  _teardownWebrtc() {
+  _teardownWebrtc(keepPicture = false) {
     this._stopAppMicrophone();
     ++this._connectionGeneration;
     this._starting = false;
@@ -668,7 +708,7 @@ class ComelitDoorbellCard extends HTMLElement {
       try { pc.close(); } catch (err) { /* already closed */ }
     }
     const video = this.shadowRoot?.getElementById("stream");
-    if (video) video.srcObject = null;
+    if (video && !keepPicture) video.srcObject = null;
     this._mediaStream = null;
     this._sessionId = null;
     this._candQueue = [];
@@ -725,11 +765,11 @@ class ComelitDoorbellCard extends HTMLElement {
     const negotiating = this._busy || this._starting || (this._pc && ["new", "connecting"].includes(this._pc.connectionState));
     state.textContent = negotiating ? "Connecting" : ({answered:"In conversation", viewing:"Viewing", ringing:"Incoming call", ended:"Ended", failed:"Failed", idle:"Idle"}[this._state] || this._state);
     state.setAttribute("data-state", this._state);
-    this._actionLabel("stop-btn", this._state === "ringing" ? "Dismiss here" : "End call", this._state === "ringing" ? "mdi:phone-missed" : "mdi:phone-hangup");
+    this._actionLabel("stop-btn", this._state === "ringing" ? "Dismiss here" : this._owned ? "End call" : "Close view", this._state === "ringing" ? "mdi:phone-missed" : "mdi:phone-hangup");
     root.getElementById("stop-btn").disabled = !this._busy && !this._pc && ["idle", "ended"].includes(this._state);
     const talk = root.getElementById("answer-btn");
     this._actionLabel("answer-btn", this._state === "ringing" ? "Answer call" : "Talk to entrance", this._state === "ringing" ? "mdi:phone-incoming" : "mdi:phone");
-    talk.disabled = this._busy || this._state === "answered";
+    talk.disabled = this._busy || this._state === "answered" || (this._occupied && !this._owned);
     root.getElementById("view-btn").disabled = this._busy || !!this._pc || ["viewing", "answered"].includes(this._state);
     root.getElementById("reset-btn").disabled = this._busy;
     const speaker = root.getElementById("speaker-btn");

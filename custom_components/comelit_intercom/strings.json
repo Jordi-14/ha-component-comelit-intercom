@@ -83,6 +83,12 @@
     "number": {
       "still_preview_interval": {
         "name": "Still preview interval"
+      },
+      "microphone_gain": {
+        "name": "Microphone gain"
+      },
+      "entrance_audio_gain": {
+        "name": "Entrance audio gain"
       }
     },
     "assist_satellite": {
@@ -105,7 +111,7 @@
           "incoming_call_sensor": "External doorbell sensor (optional)",
           "record_on_ring": "Record a finite clip on a native ring (starts passive video)",
           "record_audio": "Include audio in automatic ring clips",
-          "ring_clip_duration": "Ring clip duration (1–120 seconds)",
+          "ring_clip_duration": "Ring clip duration (1\u2013120 seconds)",
           "turn_server": "Private TURN relay TLS URL",
           "turn_shared_secret": "TURN relay shared secret"
         },
@@ -113,8 +119,8 @@
           "video_quality": "Compatible preserves existing resolutions. Maximum requests 1024x608 at 25 fps (reported by the Comelit app for MT-6741W); actual output depends on panel/firmware. Return to Compatible if video stops.",
           "microphone_gain": "Boost only the microphone sent to the entrance. Original preserves the signal; +6 dB doubles its amplitude. Reduce the gain if speech distorts.",
           "protocol_profile": "6741W uses the captured short answer; 6701W uses its padded SETUP_ACK.",
-          "turn_server": "For a self-hosted relay: turns:relay.example:5349?transport=tcp. Leave empty to use only HA’s standard ICE settings.",
-          "turn_shared_secret": "The relay’s random shared secret (at least 32 characters). It stays on HA; clients receive temporary credentials. Leave blank to keep the current secret."
+          "turn_server": "For a self-hosted relay: turns:relay.example:5349?transport=tcp. Leave empty to use only HA\u2019s standard ICE settings.",
+          "turn_shared_secret": "The relay\u2019s random shared secret (at least 32 characters). It stays on HA; clients receive temporary credentials. Leave blank to keep the current secret."
         }
       }
     },
@@ -189,7 +195,7 @@
     },
     "error": {
       "cannot_connect": "Failed to connect to the device",
-      "invalid_auth": "Authentication failed — check token or password",
+      "invalid_auth": "Authentication failed \u2014 check token or password",
       "unknown": "Unexpected error",
       "provisioning_failed": "Could not create a dedicated user on the device. Check the web password, or free a user slot in the device web interface.",
       "invalid_device": "The device did not return a usable ViP apartment configuration."
@@ -207,7 +213,7 @@
       "message": "Failed to start video call"
     },
     "video_rtpc_not_received": {
-      "message": "Video channel not established — device did not respond"
+      "message": "Video channel not established \u2014 device did not respond"
     },
     "video_session_refused": {
       "message": "The intercom refused this session (code {code}). Another manual view may already be active."
@@ -231,7 +237,7 @@
   "issues": {
     "auth_failed": {
       "title": "Authentication failed",
-      "description": "Comelit Intercom cannot connect to {name} — the token is invalid or expired. Go to Settings → Integrations → Comelit Intercom and choose Re-authenticate."
+      "description": "Comelit Intercom cannot connect to {name} \u2014 the token is invalid or expired. Go to Settings \u2192 Integrations \u2192 Comelit Intercom and choose Re-authenticate."
     }
   }
 }

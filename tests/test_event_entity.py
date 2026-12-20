@@ -185,6 +185,11 @@ class TestCoordinatorPushCallbacks:
         )
 
         coordinator = ComelitLocalCoordinator.__new__(ComelitLocalCoordinator)
+        from custom_components.comelit_intercom.conversation import Conversation
+        from custom_components.comelit_intercom.phone import PhoneNotifications
+
+        coordinator.conversation = Conversation(coordinator)
+        coordinator.phone_notifications = PhoneNotifications(coordinator)
         coordinator.hass = MagicMock()
         coordinator._push_callbacks = {}
         return coordinator

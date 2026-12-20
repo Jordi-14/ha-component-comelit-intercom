@@ -142,6 +142,11 @@ async def test_first_audio_packet_has_marker():
 @pytest.mark.asyncio
 async def test_recovery_budget_stops_repeated_calls():
     coordinator = object.__new__(ComelitLocalCoordinator)
+    from custom_components.comelit_intercom.conversation import Conversation
+    from custom_components.comelit_intercom.phone import PhoneNotifications
+
+    coordinator.conversation = Conversation(coordinator)
+    coordinator.phone_notifications = PhoneNotifications(coordinator)
     coordinator._rtsp_server = SimpleNamespace(client_count=1)
     coordinator._video_session = None
     coordinator._pending_inbound_ring = None
@@ -157,6 +162,11 @@ async def test_recovery_budget_stops_repeated_calls():
 
 def test_stale_media_completion_cannot_restart_a_new_call():
     coordinator = object.__new__(ComelitLocalCoordinator)
+    from custom_components.comelit_intercom.conversation import Conversation
+    from custom_components.comelit_intercom.phone import PhoneNotifications
+
+    coordinator.conversation = Conversation(coordinator)
+    coordinator.phone_notifications = PhoneNotifications(coordinator)
     coordinator._video_session = object()
     coordinator.config_entry = MagicMock()
     coordinator._on_video_call_end(object())

@@ -38,6 +38,7 @@ import contextlib
 import dataclasses
 import errno
 import logging
+import math
 import socket
 import struct
 import time
@@ -125,8 +126,8 @@ def _alaw2linear(value: int) -> int:
 
 def _microphone_gain_table(gain: float) -> bytes:
     """Amplify decoded PCM, saturate safely, then encode back to A-law."""
-    if not 1 <= gain <= 3:
-        raise ValueError("Microphone gain must be between 1 and 3")
+    if not math.isfinite(gain) or not 10 ** (-12 / 20) <= gain <= 10 ** (12 / 20):
+        raise ValueError("Audio gain must be between -12 and +12 dB")
     if gain == 1:
         return bytes(range(256))
     return bytes(
@@ -162,6 +163,8 @@ class LocalRtspServer:
 
     def __init__(self, bind_host: str = "127.0.0.1", port: int = 8557, *, microphone_gain: float = 1) -> None:
         self._microphone_gain_table = _microphone_gain_table(microphone_gain)
+        self._entrance_gain_table = bytes(range(256))
+        self._microphone_enabled = True
         self._bind_host = bind_host
         self._bind_port = port
         self._rtsp_port: int = 0
@@ -264,6 +267,17 @@ class LocalRtspServer:
     def set_microphone_gain(self, gain: float) -> None:
         """Replace the microphone table without restarting any media session."""
         self._microphone_gain_table = _microphone_gain_table(gain)
+
+    def set_entrance_gain(self, gain: float) -> None:
+        """Apply entrance playback gain without changing source recordings."""
+        self._entrance_gain_table = _microphone_gain_table(gain)
+
+    def set_microphone_enabled(self, enabled: bool) -> None:
+        """Revoke queued talkback immediately when conversation consent ends."""
+        self._microphone_enabled = enabled
+        if not enabled:
+            while not self.backchannel_queue.empty():
+                self.backchannel_queue.get_nowait()
 
     @property
     def rtsp_url(self) -> str:
@@ -711,6 +725,8 @@ class LocalRtspServer:
         PCMA only, and go2rtc may deliver PCMU (PT 0) depending on what the
         browser negotiated — µ-law bytes played as A-law sound like static.
         """
+        if not self._microphone_enabled:
+            return
         packet = parse_rtp_packet(rtp)
         if packet is None or packet.payload_type not in (0, 8):
             return
@@ -1063,7 +1079,7 @@ class LocalRtspServer:
                     seq=self._audio_seq,
                     ts=self._audio_ts,
                     ssrc=self._audio_ssrc,
-                    payload=payload,
+                    payload=payload.translate(self._entrance_gain_table),
                     marker=marker,
                 )
                 self._audio_seq = (self._audio_seq + 1) & 0xFFFF

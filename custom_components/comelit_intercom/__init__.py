@@ -11,6 +11,8 @@ from typing import Any
 
 import homeassistant.helpers.config_validation as cv
 import probatio as vol
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
+from homeassistant.components import websocket_api
 from homeassistant.const import CONF_HOST, CONF_PORT, CONF_TOKEN, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import (
@@ -196,6 +198,10 @@ async def _async_handle_session_status(hass: HomeAssistant, call: ServiceCall) -
 async def _async_handle_reset_connection(hass: HomeAssistant, call: ServiceCall) -> None:
     """Deliberately stop media and rebuild HA's registration without opening a door."""
     coordinator = _service_target_entries(hass, call.data.get("config_entry_id"))[0].runtime_data
+    connection = websocket_api.current_connection.get()
+    if connection is not None and not connection.user.is_admin:
+        coordinator.conversation.require_owner(connection)
+    coordinator.conversation.clear()
     coordinator.request_video_stop()
     async with coordinator._video_start_lock:
         await coordinator._async_stop_video_locked(reason="connection reset")
@@ -203,6 +209,63 @@ async def _async_handle_reset_connection(hass: HomeAssistant, call: ServiceCall)
         coordinator._media_recovery_attempts.clear()
         await coordinator._reconnect()
         await coordinator._notify_video_state_change()
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "comelit_intercom/conversation",
+        vol.Required("entity_id"): cv.entity_id,
+        vol.Required("client_id"): vol.All(cv.string, vol.Length(min=8, max=128)),
+        vol.Required("action"): vol.In(["status", "answer", "end"]),
+        vol.Optional("ring_id"): vol.Any(None, cv.string),
+        vol.Optional("native_microphone", default=False): cv.boolean,
+    }
+)
+@websocket_api.async_response
+async def websocket_conversation(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Use authenticated user/device context, never a caller-supplied user id."""
+    from homeassistant.components.camera import get_camera_from_entity_id
+
+    from .camera import ComelitIntercomCamera
+
+    camera = get_camera_from_entity_id(hass, msg["entity_id"])
+    if not isinstance(camera, ComelitIntercomCamera):
+        raise HomeAssistantError("Select a Comelit camera")
+    policy = POLICY_READ if msg["action"] == "status" else POLICY_CONTROL
+    if not connection.user.permissions.check_entity(msg["entity_id"], policy):
+        raise HomeAssistantError("You do not have permission to control this intercom")
+    coordinator = camera.coordinator
+    ownership = coordinator.conversation
+    if msg["action"] == "answer":
+        await ownership.answer(connection, msg["client_id"], msg.get("ring_id"), msg["native_microphone"])
+    elif msg["action"] == "end":
+        await ownership.end(connection, msg["client_id"])
+    call = ServiceCall(hass, DOMAIN, "session_status", {"config_entry_id": coordinator.config_entry.entry_id})
+    result = await _async_handle_session_status(hass, call)
+    connection.send_result(msg["id"], {**(result or {}), **ownership.status(connection, msg["client_id"])})
+
+
+PHONE_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("action"): vol.In(["ring", "dismiss"]),
+        vol.Required("notify_service"): vol.All(cv.string, vol.Match(r"^notify\.mobile_app_[a-z0-9_]+$")),
+        vol.Required("ring_event"): cv.string,
+        vol.Optional("doorbell_entity"): cv.entity_id,
+        vol.Optional("image_entity"): cv.entity_id,
+        vol.Optional("dashboard_url", default="/comelit-test/phone"): cv.string,
+        vol.Optional("notification_style", default="normal"): vol.In(["normal", "prominent"]),
+    }
+)
+
+
+async def _async_handle_phone_notification(hass: HomeAssistant, call: ServiceCall) -> None:
+    coordinator = _service_target_entries(hass, call.data["config_entry_id"])[0].runtime_data
+    if call.data["action"] == "ring" and not {"doorbell_entity", "image_entity"} <= call.data.keys():
+        raise HomeAssistantError("Choose the doorbell event and ring image entities")
+    await coordinator.phone_notifications.notify(dict(call.data))
 
 
 _CARD_URL = "/comelit_intercom/comelit-intercom-card.js"
@@ -259,6 +322,10 @@ async def _init_resource(hass: HomeAssistant, url: str, version: str) -> None:
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Register the Lovelace card static files and add them to resources."""
+    websocket_api.async_register_command(hass, websocket_conversation)
+    hass.services.async_register(
+        DOMAIN, "phone_notification", partial(_async_handle_phone_notification, hass), schema=PHONE_SCHEMA
+    )
     version = INTEGRATION_VERSION
     for url, path in (
         (_CARD_URL, _CARD_PATH),

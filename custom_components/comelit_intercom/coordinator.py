@@ -31,6 +31,7 @@ from .const import (
     CONF_APT_SUBADDRESS,
     CONF_CAMERA_LABEL_1,
     CONF_CAMERA_LABEL_2,
+    CONF_ENTRANCE_GAIN,
     CONF_MICROPHONE_GAIN,
     CONF_VIDEO_QUALITY,
     DEFAULT_CAMERA_LABEL_1,
@@ -40,13 +41,14 @@ from .const import (
     DEFAULT_VIDEO_QUALITY,
     DOMAIN,
     GO2RTC_DOMAIN,
-    MICROPHONE_GAIN_PROFILES,
 )
 from .control import ControlResult, ControlStatus, execute_control
+from .conversation import Conversation
 from .ctpp import _CTR_INCR_BOTH, ctpp_register, ctpp_reregister
 from .exceptions import AuthenticationError, DoorOpenError, VideoCallError
 from .incoming_recovery import IncomingRecovery
 from .models import DeviceConfig, Door, PushEvent
+from .phone import PhoneNotifications
 from .push import register_push, send_push_keepalive
 from .recording import ClipRecorder
 from .route_identifier import (
@@ -237,6 +239,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self.clip_recorder = ClipRecorder(self)
         self.visitor_access = VisitorAccess(self)
         self.call_audio = CallAudio(self)
+        self.conversation = Conversation(self)
+        self.phone_notifications = PhoneNotifications(self)
         self._last_push_probe_at: float | None = None
         self._media_recovery_attempts: list[float] = []
         self._consumer_failures: list[float] = []
@@ -1002,6 +1006,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             rtsp = LocalRtspServer(
                 microphone_gain=float(self.config_entry.options.get(CONF_MICROPHONE_GAIN, DEFAULT_MICROPHONE_GAIN))
             )
+            rtsp.set_microphone_enabled(False)
+            rtsp.set_entrance_gain(10 ** (float(self.config_entry.options.get(CONF_ENTRANCE_GAIN, 0)) / 20))
             self._rtsp_url = await rtsp.start()
             self._rtsp_server = rtsp
             _LOGGER.info("Persistent RTSP server started: %s", self._rtsp_url)
@@ -1143,6 +1149,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
     def _on_push_event(self, event: PushEvent) -> None:
         """Dispatch a push event to all registered callbacks."""
+        if event.event_type in {"ring", "missed_call", "call_ended"}:
+            self.phone_notifications.retire()
         for cb in list(self._push_callbacks):
             try:
                 cb(event)
@@ -1151,8 +1159,6 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
     async def async_set_microphone_gain(self, gain: str) -> None:
         """Apply and persist microphone gain without reloading the integration."""
-        if gain not in MICROPHONE_GAIN_PROFILES:
-            raise ValueError("Unsupported microphone gain")
         if self._rtsp_server:
             self._rtsp_server.set_microphone_gain(float(gain))
         self.hass.config_entries.async_update_entry(
@@ -1799,6 +1805,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             return
         self._recent_rings = {k: t for k, t in self._recent_rings.items() if now - t < RING_DEDUP_WINDOW}
         self._recent_rings[key] = now
+        self.conversation.clear()
         self._last_ring_mono = now
         if access := getattr(self, "visitor_access", None):
             access.native_ring(entrance_addr, ring_ts)
@@ -1843,6 +1850,7 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         if seen is not None and now - seen < RING_DEDUP_WINDOW:
             return
         self._recent_rings[key] = now
+        self.conversation.clear()
         self._last_ring_mono = now
         if access := getattr(self, "visitor_access", None):
             access.native_ring(entrance_addr, ring_ts)
@@ -1854,10 +1862,11 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         self._video_wait_event().set()
         # Video is already flowing, so a warm frame makes the snapshot free.
         session = self._video_session
-        if session is not None and session.rtp_receiver is not None:
-            frame = session.rtp_receiver.latest_frame
-            if frame is not None:
-                self._last_ring_snapshot = frame
+        receiver = session.rtp_receiver if session is not None and session.entrance_address == entrance_addr else None
+        last_video = receiver.last_video_packet_at if receiver is not None else None
+        warm = bool(receiver is not None and isinstance(last_video, (int, float)) and 0 <= now - last_video < 2)
+        if warm and receiver is not None and receiver.latest_frame is not None:
+            self._last_ring_snapshot = receiver.latest_frame
         _LOGGER.info("Ring during active video (entrance=%s ring_ts=0x%08X)", entrance_addr, ring_ts)
         self._on_push_event(
             PushEvent(
@@ -1866,6 +1875,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 timestamp=time.time(),
             )
         )
+        if warm and receiver is not None and receiver.latest_frame is not None:
+            self._on_push_event(PushEvent(event_type="ring_snapshot", apt_address=entrance_addr, timestamp=time.time()))
 
     def _on_call_idle(self, addresses: list[str]) -> None:
         """Called by VIP listener on a device 0x1840/0x0000 (idle) frame.
@@ -2350,6 +2361,8 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
 
     async def async_stop_video(self) -> None:
         """Serialize teardown with startup and listener repair for HA's identity."""
+        self.conversation.clear()
+        self.phone_notifications.retire()
         async with self._video_start_lock:
             await self._async_stop_video_locked(restore_listener=True)
 
@@ -2365,6 +2378,9 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
         stop-callback).
         """
         session = self._video_session
+        if restore_listener:
+            self.conversation.clear()
+            self.phone_notifications.retire()
         if session is None:
             if self._inbound_answered:
                 self._last_ring_mono = None

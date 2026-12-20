@@ -14,9 +14,17 @@ console uses the same tested native-call signaling as the desktop console.
    (for example `/comelit-test/phone`) and entry. An absolute HTTPS notification
    link opens the browser, so keep the notification path relative.
 
-The notification waits up to ten seconds for a picture from the current ring.
-When a fresh picture is unavailable, it sends a text alert instead. The image
-uses the authenticated image proxy. No photo is written to a public folder.
+The text alert is sent immediately. A fresh photo is added to the same tagged
+notification as soon as it is ready, without a second sound. The preview update
+is cancelled after Answer, Dismiss, expiry or a newer ring. Both alert styles
+use text and a photo; no video attachment is sent. Choose Normal or Prominent
+in each phone automation's blueprint inputs. Prominent uses iOS time-sensitive
+priority and still respects the phone's configured permissions. Native CallKit
+ringing is not available in the released Companion app.
+
+The image uses HA's authenticated image proxy. No photo is written to a public
+folder. iOS controls whether contents appear while locked; expand the alert
+to inspect its picture and actions.
 
 **Answer** opens the console and answers that specific live invitation. The
 console checks HA's current event, entry and server-monotonic ring age before
@@ -88,7 +96,34 @@ The integration still includes HA's global ICE servers.
 The relay must have a trusted certificate for that hostname and enforce
 authentication, resource limits and a peer allowlist. Keep its administration
 private and isolate it from other LAN services. A dynamic public address needs
-both working dynamic DNS and an updater for coturn's public/private address
-mapping. Certificate renewal and software security updates are part of running
+working dynamic DNS. A conventional public relay also needs an updater for
+coturn's public/private address mapping; a private-peer relay restricted to HA
+can keep that mapping private and avoid numeric WAN configuration. Certificate renewal and software security updates are part of running
 the service. Verify actual relay media and a cellular call; a TLS handshake or
 configuration check alone does not establish a working path.
+
+## Multiple viewers and conversation ownership
+
+Use the Comelit console for Talk and Answer. HA atomically reserves the call
+for that authenticated device session before the device answer handshake.
+Only that owner can transmit microphone audio or End the conversation. Other
+consoles show an answered-elsewhere state and remain viewers; Close view does
+not hang up the owner's call. This also distinguishes two devices signed into
+the same HA account. Native app microphone offers must match the owner's app
+authentication and device path; only one transmitting peer is admitted.
+
+Rings during receive-only live view keep the video peer open and display an
+incoming-call overlay. Answer still requires an explicit action. New rings
+revoke old microphone consent. End, panel termination, failed answers and an
+owner heartbeat missing for 30 seconds release ownership and queued speech.
+Administrative Reset remains an explicit recovery action.
+
+## Audio gain entities
+
+The Comelit device has Microphone gain and Entrance audio gain number entities,
+from -12 to +12 dB in half-dB steps. Zero preserves the original, negative values
+attenuate and positive values amplify. Changes persist and apply during calls
+without reloading the integration. They affect all clients of this entry;
+per-device playback volume/mute remains separate. Entrance gain changes HA
+playback, not the physical panel microphone or stored source recordings.
+These entities are not automatically added to dashboards.
