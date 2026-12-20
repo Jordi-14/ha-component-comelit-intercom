@@ -18,7 +18,7 @@ class ComelitIntercomDialog extends HTMLElement {
     this._hass = value;
     if (this._card) this._card.hass = value;
   }
-  async open(config, autoView) {
+  async open(config, autoView, startCall = false) {
     this._open = true;
     const generation = ++this._generation;
     this.shadowRoot.innerHTML = `
@@ -68,11 +68,13 @@ class ComelitIntercomDialog extends HTMLElement {
     card.hass = this._hass;
     this.shadowRoot.getElementById("content").appendChild(card);
     // The modal is visible before a scoped notification may request speech.
-    const answerRequested = !autoView && !!card._notificationRequest;
-    if (autoView) card._consumeNotificationRequest();
+    const answerRequested = !autoView && !startCall && !!card._notificationRequest;
+    if (autoView || startCall) card._consumeNotificationRequest();
     await card._pollHealth();
     if (!this._open || generation !== this._generation) return;
-    if (!answerRequested && (autoView || card._health?.ring_pending)) await card._view();
+    if (startCall) {
+      if (!card._occupied || card._owned) await card._answer();
+    } else if (!answerRequested && (autoView || card._health?.ring_pending)) await card._view();
   }
   close(restoreRoute = true) {
     if (!this._open) return;
@@ -141,6 +143,7 @@ class ComelitIntercomCard extends HTMLElement {
     this._hass = hass;
     if (this._liveCard) this._liveCard.hass = hass;
     if (this._dialog) this._dialog.hass = hass;
+    this._updateFooter();
     this._checkPopupRoute();
     this._applyPolicy();
   }
@@ -193,7 +196,19 @@ class ComelitIntercomCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         :host { display: block; }
-        ha-card { overflow: hidden; }
+        ha-card { position:relative; overflow:hidden; }
+        [hidden] { display:none !important; }
+        .footer { position:absolute; inset-inline:0; bottom:0; padding:4px 8px; min-height:52px;
+          box-sizing:content-box; display:flex; align-items:center; justify-content:space-between;
+          background:var(--ha-picture-card-background-color,rgba(0,0,0,0.3)); cursor:pointer; }
+        .footer-title { margin-inline-start:8px; max-width:calc(100% - 76px); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+          color:var(--ha-picture-card-text-color,white); font-weight:var(--ha-font-weight-medium,500);
+          font-size:var(--ha-font-size-l,16px); line-height:var(--ha-line-height-expanded,1.6); }
+        .call-wrapper { position:absolute; inset-inline-end:8px; top:50%; transform:translateY(-50%);
+          box-sizing:content-box; display:flex; flex-direction:column; width:44px; padding-inline-start:8px;
+          border-inline-start:1px solid rgba(158,158,158,0.3); }
+        #call-button { --ha-icon-button-size:40px; --ha-color-on-disabled-quiet:currentColor; color:#9e9e9e; }
+        #call-button ha-icon { --mdc-icon-size:24px; color:inherit; }
         .frame {
           position: relative;
           width: 100%;
@@ -263,8 +278,21 @@ class ComelitIntercomCard extends HTMLElement {
           <div class="live-slot" id="live-slot"></div>
           <div class="badge" id="badge">Automatic previews off</div>
         </div>
+        <div class="footer" id="footer" hidden>
+          <div class="footer-title" id="footer-title"></div>
+          <div class="call-wrapper"><ha-icon-button id="call-button"><ha-icon icon="mdi:phone"></ha-icon></ha-icon-button></div>
+        </div>
       </ha-card>
     `;
+    const call = this.shadowRoot.getElementById("call-button");
+    call.label = "Talk to or answer the intercom";
+    call.title = "Talk to entrance";
+    call.addEventListener("click", event => {
+      event.stopPropagation();
+      this._openControls(false, true, true);
+    });
+    this.shadowRoot.getElementById("footer").addEventListener("click", () => this._openControls(true, true));
+    this._updateFooter();
     const frame = this.shadowRoot.getElementById("frame");
     frame.setAttribute("role", "button");
     frame.setAttribute("tabindex", "0");
@@ -282,6 +310,14 @@ class ComelitIntercomCard extends HTMLElement {
     }, !!this._config.popup);
   }
 
+  _updateFooter() {
+    const footer = this.shadowRoot.getElementById("footer");
+    if (!footer) return;
+    footer.hidden = !this._config?.popup;
+    this.shadowRoot.getElementById("footer-title").textContent = this._config?.title ||
+      this._hass?.states?.[this._config?.camera_entity]?.attributes?.friendly_name || "Videoporter";
+  }
+
   _checkPopupRoute() {
     if (!this._connected || !this._hass || !this._config?.popup || !window.location?.href) return;
     const url = new URL(window.location.href);
@@ -294,7 +330,7 @@ class ComelitIntercomCard extends HTMLElement {
     }
   }
 
-  async _openControls(autoView, pushRoute) {
+  async _openControls(autoView, pushRoute, startCall = false) {
     if (!this._connected || !this._hass || this._openingPopup || this._dialog) return;
     const popup = this._config.popup;
     if (!popup) return;
@@ -325,7 +361,7 @@ class ComelitIntercomCard extends HTMLElement {
     dialog.addEventListener("comelit-dialog-closed", event => this._closedControls(dialog, event.detail.restoreRoute));
     this.shadowRoot.appendChild(dialog);
     try {
-      await dialog.open({...popup, camera_entity:this._config.camera_entity}, autoView);
+      await dialog.open({...popup, camera_entity:this._config.camera_entity}, autoView, startCall);
     } catch (error) {
       dialog.close();
       console.warn("Comelit controls could not open", error?.message);

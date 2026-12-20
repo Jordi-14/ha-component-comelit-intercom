@@ -140,6 +140,7 @@ The ordinary preview appearance and capture interval remain unchanged.
 ```yaml
 type: custom:comelit-intercom-card
 camera_entity: camera.your_intercom_live_feed
+title: Entrance
 popup:
   title: Videoporter
   path: /dashboard-all/seguretat
@@ -160,7 +161,10 @@ for example `/dashboard-all/seguretat#videoporter`. Answer parameters are insert
 before the fragment. Tapping the notification body opens the controls; it starts
 passive viewing only for a current pending ring. An expired Answer never falls
 back to a manual call. Tapping the camera tile deliberately starts receive-only
-viewing. Talk/Answer is always required before microphone capture.
+viewing. The tile footer shows its title and a phone button. Pressing the phone
+button opens the same controls and immediately requests Talk, or Answer for the
+current incoming ring. Only these explicit call actions can request your
+microphone. Reopening the URL never repeats the phone button action.
 
 Closing with X, Escape, browser Back, navigation or hiding the tab stops local
 media and releases only a conversation owned by that console. The console is

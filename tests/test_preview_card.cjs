@@ -76,11 +76,11 @@ test('hide then show while live helpers load recovers without waiting for anothe
 
 // Native modal integration tests execute both real card classes with a small DOM.
 function popupSetup({href='https://ha.example/dashboard-all/seguretat',ring=false,loadConsole=true}={}) {
- const registry=new Map(),waiting=new Map(),listeners=new Map(),timers=new Map(),calls=[],offers=[];let requests=0,ended=0;
+ const registry=new Map(),waiting=new Map(),listeners=new Map(),timers=new Map(),calls=[],offers=[],commands=[];let requests=0,ended=0;
  let context;
  const dispatch=(name,event={})=>{for(const fn of [...(listeners.get(name)||[])])if(listeners.get(name)?.has(fn))fn(event);};
  const current={href};const history=[{href,state:{}}];let at=0;
- class Event {constructor(type,options={}){this.type=type;Object.assign(this,options);}preventDefault(){this.defaultPrevented=true;}}
+ class Event {constructor(type,options={}){this.type=type;Object.assign(this,options);}preventDefault(){this.defaultPrevented=true;}stopPropagation(){this.propagationStopped=true;}}
  class Element {
   constructor(){this.isConnected=false;this.children=[];this.handlers=new Map();this.style={values:{},setProperty(name,value){this.values[name]=value;}};this.attrs={};this.textContent='';this.classList={toggle(){}};}
   attachShadow(){const nodes=new Map();this.shadowRoot={firstElementChild:{},innerHTML:'',getElementById:id=>{if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);},querySelector:selector=>this.shadowRoot.getElementById(selector),appendChild:child=>{this.children.push(child);child.isConnected=true;child.connectedCallback?.();return child;}};}
@@ -115,6 +115,7 @@ function popupSetup({href='https://ha.example/dashboard-all/seguretat',ring=fals
  let owned=false,active=false;
  const hass={states,callService:async(...args)=>{calls.push(args);active=true;},
   callWS:async msg=>{
+   commands.push(msg);
    if(msg.action==='answer'){owned=true;active=true;calls.push(['answer']);}
    if(msg.action==='end'){owned=false;active=false;ended++;}
    return {connected:true,session_active:active,occupied:owned,owned_by_you:owned,ring_pending:!!ring&&!owned,ring_id:ring||null,ring_age:2,audio_age:0,audio_packets:1};
@@ -135,7 +136,7 @@ function popupSetup({href='https://ha.example/dashboard-all/seguretat',ring=fals
  card.setConfig({camera_entity:'camera.test',popup:{hash:'#videoporter',path:'/dashboard-all/seguretat',title:'Videoporter',config_entry_id:'entry-one',
   doorbell_entity:'event.ring',start_entity:'button.start',image_entity:'image.ring',doors:[]}});
  card.hass=hass;card.isConnected=true;card.connectedCallback();
- return {card,hass,window,document,dispatch,load,track,calls,offers,timers,requests:()=>requests,ended:()=>ended};
+ return {card,hass,window,document,dispatch,load,track,calls,offers,commands,timers,requests:()=>requests,ended:()=>ended};
 }
 const settlePopup=async()=>{for(let i=0;i<30;i++)await Promise.resolve();};
 
@@ -200,4 +201,30 @@ test('video metadata resizes the popup to the real aspect ratio without restarti
  assert.equal(Number(modal.style.values['--comelit-source-ratio']),5/3);
  assert.equal(card._pc,peer);assert.equal(s.offers.length,1);assert.equal(s.requests(),0);
  dialog.close();
+});
+
+test('footer call icon opens directly in conversation mode without starting a separate view',async()=>{
+ const s=popupSetup();s.card.shadowRoot.getElementById('call-button').click();await settlePopup();
+ assert.equal(s.card._dialog._card._state,'answered');assert.equal(s.requests(),1);
+ assert.equal(s.commands.filter(c=>c.action==='answer').length,1);assert.equal(s.offers.length,1);
+ s.card._dialog.close();await settlePopup();assert.equal(s.ended(),1);assert.equal(s.track.stopped,true);
+});
+test('footer call icon answers the current ring instead of initiating a manual call',async()=>{
+ const ring=new Date().toISOString();const s=popupSetup({ring});
+ s.card.shadowRoot.getElementById('call-button').click();await settlePopup();
+ const answer=s.commands.find(c=>c.action==='answer');assert.equal(answer.ring_id,ring);
+ assert.equal(s.requests(),1);assert.equal(s.card._dialog._card._state,'answered');s.card._dialog.close();
+});
+test('call mode is not stored in the URL or replayed by returning to the popup route',async()=>{
+ const s=popupSetup();s.card.shadowRoot.getElementById('call-button').click();await settlePopup();
+ const href=s.window.location.href;s.card._dialog.close();await settlePopup();
+ s.window.history.pushState({},'',href);s.window.dispatchEvent({type:'popstate'});await settlePopup();
+ assert.equal(s.requests(),1);assert.equal(s.commands.filter(c=>c.action==='answer').length,1);
+ assert.equal(s.card._dialog._card._state,'idle');s.card._dialog.close();
+});
+test('closing call-mode popup before health returns cannot capture a late microphone',async()=>{
+ const s=popupSetup(),d=deferred();s.hass.callWS=()=>d.promise;
+ s.card.shadowRoot.getElementById('call-button').click();await settlePopup();s.card._dialog.close();
+ d.resolve({connected:true,session_active:false,ring_pending:false});await settlePopup();
+ assert.equal(s.requests(),0);assert.equal(s.offers.length,0);assert.equal(s.card._dialog,null);
 });
