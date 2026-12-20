@@ -16,7 +16,7 @@ INPUTS = {
     "doorbell_event": "event.test_ring",
     "ring_image": "image.test_ring",
     "notify_service": "notify.mobile_app_test_phone",
-    "dashboard_url": "https://ha.example/comelit-test/phone",
+    "dashboard_url": "/comelit-test/phone",
     "config_entry_id": "test-entry",
 }
 
@@ -52,6 +52,8 @@ async def test_phone_notice_only_attaches_a_fresh_ring_image(tmp_path, fresh):
     data = render(steps[-1]["data"], variables, hass)["data"]
     assert ("image" in data) is fresh
     assert data["tag"] == f"comelit-doorbell-{event.state}"
+    assert data["url"] == "/comelit-test/phone"
+    assert data["actions"][0]["uri"].startswith("/comelit-test/phone?")
     assert data["actions"][0]["authenticationRequired"]
     assert "comelit_answer=" in data["actions"][0]["uri"]
     assert "comelit_entry=test-entry" in data["actions"][0]["uri"]
@@ -69,6 +71,7 @@ async def test_dismiss_is_scoped_to_its_notification_and_never_touches_panel(tmp
     branch = config["actions"][0]["choose"][0]
     data = {
         "doorbell_entity": "event.test_ring",
+        "notify_service": "notify.mobile_app_test_phone",
         "ring_event": "2026-12-20T15:00:00+00:00",
         "tag": "comelit-doorbell-2026-12-20T15:00:00+00:00",
     }
@@ -85,4 +88,7 @@ async def test_dismiss_is_scoped_to_its_notification_and_never_touches_panel(tmp
         "data": {"message": "clear_notification", "data": {"tag": data["tag"]}},
     }
     data["doorbell_entity"] = "event.some_other_intercom"
+    assert not render(branch["conditions"], variables, hass)
+    data["doorbell_entity"] = "event.test_ring"
+    data["notify_service"] = "notify.mobile_app_other_phone"
     assert not render(branch["conditions"], variables, hass)

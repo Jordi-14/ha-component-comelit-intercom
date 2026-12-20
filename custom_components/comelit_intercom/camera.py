@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,28 @@ from .placeholder import PLACEHOLDER_JPEG
 from .snapshot import INITIAL_STILL_SETTLE
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _microphone_only_offer(sdp: str) -> bool:
+    """Identify a separate app microphone peer, including rejected video tracks."""
+    directions = {"a=sendrecv", "a=sendonly", "a=recvonly", "a=inactive"}
+    sections = re.split(r"(?m)^m=", sdp.replace("\r\n", "\n"))
+    default = next((line[2:] for line in sections[0].splitlines() if line in directions), "sendrecv")
+    audio_sends = video = False
+    for section in sections[1:]:
+        lines = section.splitlines()
+        fields = lines[0].split() if lines else []
+        if len(fields) < 2 or fields[1].split("/")[0] == "0":
+            continue
+        direction = next((line[2:] for line in lines[1:] if line in directions), default)
+        video |= fields[0] == "video" and direction != "inactive"
+        audio_sends |= fields[0] == "audio" and direction in {"sendonly", "sendrecv"}
+    return audio_sends and not video
+
+
+def _can_send_microphone(session: VideoCallSession | None) -> bool:
+    return bool(session and session.active and (session.answered is True or session.manual_audio_used is True))
+
 
 # Grace period before hanging up a viewer-started call once the last viewer
 # leaves — a page refresh or reopening the dialog reuses the running call.
@@ -426,6 +449,15 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         candidate path — every trickled candidate raised "Cannot handle
         WebRTC candidate" and killed the session (observed live 2026-08-27).
         """
+        microphone_only = _microphone_only_offer(offer_sdp)
+        microphone_session = self._matching_session() if microphone_only else None
+        if microphone_only and not _can_send_microphone(microphone_session):
+            send_message(
+                WebRTCError(code="conversation_required", message="Use Talk or Answer before enabling the microphone")
+            )
+            return
+        # A late native permission result must never dial a new panel call.
+        # Only a view can request media; a separate microphone peer reuses it.
         # Viewing the camera starts the intercom call — there is no video
         # to relay otherwise.  Done before go2rtc connects so its RTSP pull
         # finds a stream that already carries video.  The browser keeps
@@ -435,7 +467,7 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self.coordinator._viewer_intents.add(intent)
         self._cancel_hangup()
         try:
-            started = await self._ensure_target_video()
+            started = False if microphone_only else await self._ensure_target_video()
             if started or getattr(self.coordinator.video_session, "consumer_owned", False) is True:
                 self._viewer_started_video = True
                 self._owned_session = self.coordinator.video_session
@@ -456,35 +488,25 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                 f"{base_url}/api/ws?src={name}",
                 timeout=aiohttp.ClientWSTimeout(ws_close=5.0),
             )
+            if microphone_only and (
+                self._matching_session() is not microphone_session or not _can_send_microphone(microphone_session)
+            ):
+                await ws.close()
+                self._pending_candidates.pop(session_id, None)
+                self._release_viewer_intent(session_id)
+                send_message(
+                    WebRTCError(code="conversation_ended", message="The conversation ended before microphone setup")
+                )
+                return
         except Exception as err:
             self._pending_candidates.pop(session_id, None)
             self._release_viewer_intent(session_id)
             send_message(WebRTCError(code="go2rtc_error", message=str(err)))
             return
 
-        async def listen() -> None:
-            try:
-                async for msg in ws:
-                    if msg.type != aiohttp.WSMsgType.TEXT:
-                        break
-                    data = msg.json()
-                    mtype = data.get("type")
-                    value = data.get("value")
-                    if mtype == "webrtc/answer":
-                        _LOGGER.debug("WebRTC %s: answer from go2rtc (%d bytes)", session_id, len(value or ""))
-                        send_message(WebRTCAnswer(answer=value))
-                    elif mtype == "webrtc/candidate" and value:
-                        _LOGGER.debug("WebRTC %s: candidate from go2rtc: %.60s", session_id, value)
-                        send_message(WebRTCCandidate(candidate=RTCIceCandidateInit(value)))
-                    elif mtype == "error":
-                        _LOGGER.debug("WebRTC %s: go2rtc error: %s", session_id, value)
-                        send_message(WebRTCError(code="go2rtc_error", message=str(value)))
-                    else:
-                        _LOGGER.debug("WebRTC %s: unhandled go2rtc message type=%s", session_id, mtype)
-            except Exception:
-                _LOGGER.debug("go2rtc signaling session %s ended", session_id, exc_info=True)
-
-        task = self.hass.async_create_background_task(listen(), f"comelit-webrtc-{session_id}")
+        task = self.hass.async_create_background_task(
+            self._listen_webrtc_signaling(ws, send_message, session_id), f"comelit-webrtc-{session_id}"
+        )
         self._webrtc_sessions[session_id] = (ws, task)
         buffered = self._pending_candidates.pop(session_id, [])
         try:
@@ -494,6 +516,31 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         except Exception as err:
             send_message(WebRTCError(code="go2rtc_error", message=str(err)))
             self.close_webrtc_session(session_id)
+
+    async def _listen_webrtc_signaling(
+        self, ws: aiohttp.ClientWebSocketResponse, send_message: WebRTCSendMessage, session_id: str
+    ) -> None:
+        """Relay the established browser/app peer without owning panel startup."""
+        try:
+            async for msg in ws:
+                if msg.type != aiohttp.WSMsgType.TEXT:
+                    break
+                data = msg.json()
+                mtype = data.get("type")
+                value = data.get("value")
+                if mtype == "webrtc/answer":
+                    _LOGGER.debug("WebRTC %s: answer from go2rtc (%d bytes)", session_id, len(value or ""))
+                    send_message(WebRTCAnswer(answer=value))
+                elif mtype == "webrtc/candidate" and value:
+                    _LOGGER.debug("WebRTC %s: candidate from go2rtc: %.60s", session_id, value)
+                    send_message(WebRTCCandidate(candidate=RTCIceCandidateInit(value)))
+                elif mtype == "error":
+                    _LOGGER.debug("WebRTC %s: go2rtc error: %s", session_id, value)
+                    send_message(WebRTCError(code="go2rtc_error", message=str(value)))
+                else:
+                    _LOGGER.debug("WebRTC %s: unhandled go2rtc message type=%s", session_id, mtype)
+        except Exception:
+            _LOGGER.debug("go2rtc signaling session %s ended", session_id, exc_info=True)
 
     async def async_on_webrtc_candidate(self, session_id: str, candidate: RTCIceCandidateInit) -> None:
         """Forward a client ICE candidate to the go2rtc signaling session."""

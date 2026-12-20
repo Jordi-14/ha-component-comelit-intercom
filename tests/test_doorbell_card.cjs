@@ -218,3 +218,65 @@ test('backgrounding the phone stops its microphone and cannot auto-answer in the
  const ring=new Date().toISOString();incoming(s,ring);notification(s,ring);const before=s.calls.length;
  await s.card._pollHealth();assert.equal(s.calls.length,before);
 });
+
+const settleNative=()=>new Promise(setImmediate);
+
+function nativeMic(s,{start}={}) {
+ const messages=[],stops=[];let next=0;
+ const external={config:{webrtc:{hasCameraMicrophoneStream:true}},
+  sendMessage:async message=>{messages.push(message);return start?start(message):{session_id:`app-mic-${++next}`};},
+  fireMessage:message=>stops.push(message)};
+ s.hass.auth={external};s.card._config.secure_url='https://ha.example/comelit-test/phone';s.card.connectedCallback();
+ return {external,messages,stops};
+}
+test('HTTP Companion Talk uses the advertised native microphone after backend acceptance',async()=>{
+ const s=setup({deny:true});let accepted=false;const app=nativeMic(s,{start:async()=>{assert.equal(accepted,true);return {session_id:'native-one'};}});
+ s.hass.callService=async(...args)=>{s.calls.push(args);accepted=true;};
+ await s.card._answer();await settleNative();assert.equal(s.requests(),0);assert.equal(app.messages[0].type,'webrtc/stream/start');
+ assert.equal(app.messages[0].payload.entity_id,'camera.intercom');assert.equal(app.messages[0].payload.stream_type,'microphone');
+ assert.equal(s.card._appMicSession,'native-one');assert.equal(s.card._micEnabled(),true);assert.equal(s.node('secure-link').hidden,true);
+ assert.equal(s.audio[0].options.direction,'recvonly');
+});
+test('view-only never requests the Companion microphone',async()=>{
+ const s=setup({deny:true}),app=nativeMic(s);await s.card._view();assert.equal(app.messages.length,0);assert.equal(s.card._micEnabled(),false);
+});
+test('native mic mute and unmute leave video and entrance playback independent',async()=>{
+ const s=setup({deny:true}),app=nativeMic(s);await s.card._answer();await settleNative();const pc=s.card._pc;
+ s.card._toggleMic();assert.equal(app.stops[0].payload.session_id,'app-mic-1');assert.equal(s.card._micEnabled(),false);
+ s.card._toggleSpeaker();assert.equal(s.node('stream').muted,true);
+ s.card._toggleMic();await settleNative();
+ assert.equal(s.card._appMicSession,'app-mic-2');assert.equal(s.card._pc,pc);assert.equal(s.node('stream').muted,true);
+});
+test('End closes both app microphone and local video',async()=>{
+ const s=setup({deny:true}),app=nativeMic(s);await s.card._answer();await settleNative();await s.card._dismiss();
+ assert.equal(app.stops[0].type,'webrtc/stream/stop');assert.equal(s.card._pc,null);assert.equal(s.card._appMicSession,null);
+ assert.equal(s.calls.at(-1)[2].entity_id,'button.stop');
+});
+test('End during native permission setup stops its late session instead of reviving capture',async()=>{
+ const s=setup({deny:true}),d=deferred(),app=nativeMic(s,{start:()=>d.promise});
+ await s.card._answer();assert.equal(s.card._appMicStarting,true);await s.card._dismiss();d.resolve({session_id:'late-native'});
+ await settleNative();assert.equal(app.stops[0].payload.session_id,'late-native');assert.equal(s.card._micEnabled(),false);assert.equal(s.card._state,'idle');
+});
+test('a stale native permission result cannot stop a newer unmuted session',async()=>{
+ const s=setup({deny:true}),d=deferred();let count=0;const app=nativeMic(s,{start:()=>++count===1?d.promise:{session_id:'new-native'}});
+ await s.card._answer();s.card._toggleMic();s.card._toggleMic();await settleNative();d.resolve({session_id:'old-native'});await settleNative();assert.equal(s.card._appMicSession,'new-native');assert.equal(app.stops[0].payload.session_id,'old-native');
+});
+test('native microphone permission failure stays in the app and reports a useful error',async()=>{
+ const s=setup({deny:true}),app=nativeMic(s,{start:async()=>{throw {code:'microphone_denied'};}});
+ await s.card._answer();await settleNative();assert.equal(s.card._micEnabled(),false);assert.equal(s.card._state,'answered');
+ assert.match(s.node('mic-status').textContent,/iPhone Settings/);assert.equal(s.node('secure-link').hidden,true);assert.equal(app.stops.length,0);
+});
+test('app interruption stops only its matching microphone session',async()=>{
+ const s=setup({deny:true});nativeMic(s);await s.card._answer();await settleNative();s.card._onAppStreamStopped({detail:{session_id:'unrelated',code:'interrupted'}});assert.equal(s.card._micEnabled(),true);
+ s.card._onAppStreamStopped({detail:{session_id:'app-mic-1',code:'interrupted'}});assert.equal(s.card._micEnabled(),false);assert.equal(s.card._micWanted,false);assert.ok(s.card._pc);
+});
+test('backgrounding the app ends its native microphone and the owned conversation',async()=>{
+ const s=setup({deny:true}),app=nativeMic(s);await s.card._answer();await settleNative();s.context.document.hidden=true;s.card._onVisibilityChanged();assert.equal(app.stops.length,1);assert.equal(s.card._micEnabled(),false);assert.equal(s.calls.at(-1)[2].entity_id,'button.stop');
+});
+test('secure browsers keep browser microphone capture even when an app bridge exists',async()=>{
+ const s=setup(),app=nativeMic(s);await s.card._answer();assert.equal(s.requests(),1);assert.equal(app.messages.length,0);
+});
+test('a native stop error cannot prevent video cleanup and backend End',async()=>{
+ const s=setup({deny:true}),app=nativeMic(s);await s.card._answer();await settleNative();app.external.fireMessage=()=>{throw new Error('bridge unavailable');};await s.card._dismiss();
+ assert.equal(s.card._pc,null);assert.equal(s.calls.at(-1)[2].entity_id,'button.stop');
+});

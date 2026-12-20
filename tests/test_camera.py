@@ -1080,3 +1080,75 @@ async def test_new_session_still_skips_cached_first_picture_then_reuses_warm_ses
         assert await camera._get_still_frame(session) == b"fresh-call"
         assert await camera._get_still_frame(session) == b"warm-call"
     settle.assert_awaited_once_with(INITIAL_STILL_SETTLE)
+
+
+MICROPHONE_OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0 8\r\na=sendonly\r\n"
+
+
+@pytest.mark.parametrize(
+    ("offer", "expected"),
+    [
+        (MICROPHONE_OFFER, True),
+        (MICROPHONE_OFFER + "m=video 0 UDP/TLS/RTP/SAVPF 96\r\n", True),
+        (MICROPHONE_OFFER + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=inactive\r\n", True),
+        (MICROPHONE_OFFER + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n", False),
+        (MICROPHONE_OFFER.replace("sendonly", "recvonly"), False),
+        ("v=0\r\na=recvonly\r\nm=audio 9 UDP/TLS/RTP/SAVPF 8\r\n", False),
+        ("v=0\r\n", False),
+    ],
+)
+def test_native_microphone_offer_classification(offer, expected):
+    from custom_components.comelit_intercom.camera import _microphone_only_offer
+
+    assert _microphone_only_offer(offer) is expected
+
+
+@pytest.mark.parametrize("state", ["idle", "passive", "ended"])
+async def test_late_app_microphone_never_starts_an_intercom_call(camera, state):
+    if state != "idle":
+        camera.coordinator.video_session = MagicMock(active=state != "ended", answered=False, manual_audio_used=False)
+    sent = []
+    with patch("custom_components.comelit_intercom.camera.go2rtc_endpoint") as endpoint:
+        await camera.async_handle_async_webrtc_offer(MICROPHONE_OFFER, "late-native-mic", sent.append)
+    camera.coordinator.async_ensure_video.assert_not_awaited()
+    endpoint.assert_not_called()
+    assert sent[0].code == "conversation_required"
+    assert not camera._viewer_intents
+
+
+@pytest.mark.parametrize("native", [True, False])
+async def test_app_microphone_reuses_an_explicitly_started_conversation(camera, native):
+    _wire_hass(camera)
+    camera.coordinator.video_session = MagicMock(active=True, answered=native, manual_audio_used=not native)
+    ws = _FakeWs([])
+    with patch(
+        "custom_components.comelit_intercom.camera.go2rtc_endpoint",
+        return_value=(_session_with_ws(ws), "http://localhost:11984"),
+    ):
+        await camera.async_handle_async_webrtc_offer(MICROPHONE_OFFER, "native-mic", lambda _message: None)
+    camera.coordinator.async_ensure_video.assert_not_awaited()
+    assert ws.sent == [{"type": "webrtc/offer", "value": MICROPHONE_OFFER}]
+    camera.close_webrtc_session("native-mic")
+    await asyncio.sleep(0)
+
+
+async def test_end_during_native_microphone_setup_does_not_attach_to_a_replacement_call(camera):
+    _wire_hass(camera)
+    original = camera.coordinator.video_session = MagicMock(active=True, answered=True)
+    ws = _FakeWs([])
+
+    async def connect(*_args, **_kwargs):
+        original.active = False
+        camera.coordinator.video_session = MagicMock(active=True, answered=True)
+        return ws
+
+    endpoint = MagicMock(ws_connect=AsyncMock(side_effect=connect))
+    sent = []
+    with patch(
+        "custom_components.comelit_intercom.camera.go2rtc_endpoint", return_value=(endpoint, "http://localhost:11984")
+    ):
+        await camera.async_handle_async_webrtc_offer(MICROPHONE_OFFER, "old-native-mic", sent.append)
+    assert ws.closed and not ws.sent
+    assert sent[0].code == "conversation_ended"
+    assert not camera._viewer_intents
+    camera.coordinator.async_ensure_video.assert_not_awaited()

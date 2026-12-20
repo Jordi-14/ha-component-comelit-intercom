@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0b16
+
+- Keep phone notification navigation inside the Companion app with relative dashboard paths.
+- Use the app's advertised native microphone stream on internal HTTP connections; retain browser capture on HTTPS. Mute, unmute, End, interruption and delayed permission results manage the correct app session independently of video.
+- Require a microphone-only peer to reuse an active audio-ready conversation. A late phone microphone offer cannot start a new intercom call after End or attach to a replacement during setup.
+- Scope notification Dismiss to its configured phone as well as its intercom.
+
 ## 2.0.0b15
 
 - Add a responsive phone console with fresh ring preview, accessible icon controls, independent audio mutes and separate door buttons. Repeated taps cannot duplicate an in-flight door command.

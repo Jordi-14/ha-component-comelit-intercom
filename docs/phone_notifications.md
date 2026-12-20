@@ -10,7 +10,9 @@ console uses the same tested native-call signaling as the desktop console.
    `image_entity`, and the two physically verified door entities. Set `secure_url`
    to the HTTPS URL of this dashboard.
 3. Import [the phone notification blueprint](../blueprints/automation/comelit_intercom/phone_doorbell.yaml)
-   and select the event, image, phone notify action, HTTPS dashboard URL and entry.
+   and select the event, image, phone notify action, relative dashboard path
+   (for example `/comelit-test/phone`) and entry. An absolute HTTPS notification
+   link opens the browser, so keep the notification path relative.
 
 The notification waits up to ten seconds for a picture from the current ring.
 When a fresh picture is unavailable, it sends a text alert instead. The image
@@ -31,11 +33,19 @@ what you hear. Each has an independent icon and state. The door buttons retain
 their configured physical mappings and suppress repeated taps while a command
 is pending. Protocol acceptance does not measure a door's physical position.
 
-The console requires browser microphone support. If an app opens an internal
-HTTP address without that support, **Open secure intercom** carries the pending
-Answer to the configured HTTPS page. It does not answer silently without a mic.
-Microphone permission may still need to be granted on that page. Backgrounding
-or leaving this web console releases its microphone and owned conversation.
+Secure browsers capture the microphone directly. On an internal HTTP address,
+the console uses the Companion app's advertised native microphone support, the
+same `webrtc/stream/start` interface used by HA's camera dialog. Permission is
+requested by the app. Muting stops that app stream; unmuting starts it again
+while the console's video and entrance sound remain independent. End and
+backgrounding stop both microphone and the console's owned conversation. A
+delayed microphone-only offer can only attach to an existing audio-ready call;
+it cannot dial a new call after End.
+
+If the app does not advertise native microphone support and browser capture is
+also unavailable, **Open secure intercom** is an explicit fallback. Updating the
+Companion app or using HTTPS inside it provides microphone access. No browser
+navigation occurs automatically.
 
 ## Test on the phone
 

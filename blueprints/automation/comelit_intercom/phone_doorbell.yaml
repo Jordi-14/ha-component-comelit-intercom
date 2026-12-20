@@ -4,7 +4,7 @@ blueprint:
     Fresh ring preview with Answer and Dismiss. Enable Video on ring in the
     integration first. Answer opens the console for that invitation only;
     Dismiss clears this phone's alert and leaves other stations ringing.
-    Use an HTTPS console URL for browser microphone access.
+    Use a relative console path to open inside the Companion app.
   domain: automation
   input:
     doorbell_event:
@@ -23,7 +23,9 @@ blueprint:
       selector:
         text:
     dashboard_url:
-      name: HTTPS intercom console URL
+      name: Intercom console path inside HA
+      description: A relative dashboard path keeps navigation inside the app.
+      default: /comelit-test/phone
       selector:
         text:
     config_entry_id:
@@ -49,7 +51,8 @@ actions:
   - choose:
       - conditions: >-
           {{ trigger.id == 'dismiss' and
-             trigger.event.data.get('action_data', {}).get('doorbell_entity') == doorbell_entity }}
+             trigger.event.data.get('action_data', {}).get('doorbell_entity') == doorbell_entity and
+             trigger.event.data.get('action_data', {}).get('notify_service') == notify_service }}
         sequence:
           - variables:
               dismissed: "{{ trigger.event.data.get('action_data', {}) }}"
@@ -97,6 +100,7 @@ actions:
             color: "#42c797"
             action_data:
               doorbell_entity: "{{ doorbell_entity }}"
+              notify_service: "{{ notify_service }}"
               ring_event: "{{ ring_event }}"
               tag: "{{ notification_tag }}"
             actions:

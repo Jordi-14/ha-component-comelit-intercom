@@ -36,6 +36,11 @@ class ComelitDoorbellCard extends HTMLElement {
     this._notificationRequest = null;
     this._doorBusy = new Set();
     this._previewUrl = null;
+    this._appMicSession = null;
+    this._appMicExternal = null;
+    this._appMicStarting = false;
+    this._appMicGeneration = 0;
+    this._appMicError = "";
     this.attachShadow({ mode: "open" });
   }
 
@@ -65,7 +70,15 @@ class ComelitDoorbellCard extends HTMLElement {
       else { this._readNotificationRequest(); this._pollHealth(); }
     };
     this._onVisibilityChanged = () => { if (document.hidden) this._leave(); else this._pollHealth(); };
+    this._onAppStreamStopped = (event) => {
+      if (event.detail?.session_id !== this._appMicSession) return;
+      this._appMicSession = null;
+      this._micWanted = false;
+      this._appMicError = this._appMicrophoneError(event.detail);
+      this._updateView();
+    };
     window.addEventListener("location-changed", this._onLocationChanged);
+    window.addEventListener("webrtc-stream-stopped", this._onAppStreamStopped);
     document.addEventListener("visibilitychange", this._onVisibilityChanged);
     this._scheduleHealth();
     this._readNotificationRequest();
@@ -74,6 +87,7 @@ class ComelitDoorbellCard extends HTMLElement {
   disconnectedCallback() {
     this._connected = false;
     window.removeEventListener("location-changed", this._onLocationChanged);
+    window.removeEventListener("webrtc-stream-stopped", this._onAppStreamStopped);
     document.removeEventListener("visibilitychange", this._onVisibilityChanged);
     clearTimeout(this._pollTimer);
     this._pollTimer = null;
@@ -291,7 +305,71 @@ class ComelitDoorbellCard extends HTMLElement {
   }
 
   _needsSecureMicrophone() {
-    return !navigator.mediaDevices?.getUserMedia && !!this._secureUrl();
+    return !navigator.mediaDevices?.getUserMedia && !this._appMicrophone() && !!this._secureUrl();
+  }
+
+  _appMicrophone() {
+    const external = this._hass?.auth?.external;
+    return external?.config?.webrtc?.hasCameraMicrophoneStream &&
+      typeof external.sendMessage === "function" && typeof external.fireMessage === "function" ? external : null;
+  }
+
+  _appMicrophoneError(error) {
+    return ({
+      microphone_denied: "Microphone permission denied — allow Home Assistant in iPhone Settings.",
+      server_unavailable: "The app cannot reach Home Assistant. Unmute to retry when connected.",
+      signaling_failed: "Phone microphone connection failed. Unmute to retry.",
+      connection_failed: "Phone microphone connection lost. Unmute to retry.",
+      timeout: "Phone microphone connection timed out. Unmute to retry.",
+      interrupted: "Phone microphone stopped when the app was interrupted.",
+    })[error?.code] || "Phone microphone unavailable. Check the HA app and microphone permission.";
+  }
+
+  async _startAppMicrophone() {
+    const external = this._appMicrophone();
+    if (!external || this._appMicStarting || this._appMicSession || !this._micWanted ||
+        this._state !== "answered" || !this._connected || document.hidden) return;
+    const generation = ++this._appMicGeneration;
+    this._appMicStarting = true;
+    this._appMicError = "";
+    this._updateView();
+    try {
+      const { session_id: session } = await external.sendMessage({
+        type: "webrtc/stream/start",
+        payload: { stream_type: "microphone", entity_id: this._config.camera_entity },
+      });
+      if (typeof session !== "string" || !session) throw new Error("Missing app microphone session");
+      // The app may finish permission/signaling after End, Mute or navigation.
+      if (generation !== this._appMicGeneration || !this._micWanted ||
+          this._state !== "answered" || !this._connected || document.hidden) {
+        external.fireMessage({ type: "webrtc/stream/stop", payload: { session_id: session } });
+        return;
+      }
+      this._appMicSession = session;
+      this._appMicExternal = external;
+    } catch (error) {
+      if (generation !== this._appMicGeneration) return;
+      this._micWanted = false;
+      this._appMicError = this._appMicrophoneError(error);
+    } finally {
+      if (generation === this._appMicGeneration) {
+        this._appMicStarting = false;
+        this._updateView();
+      }
+    }
+  }
+
+  _stopAppMicrophone() {
+    ++this._appMicGeneration;
+    this._appMicStarting = false;
+    const session = this._appMicSession;
+    const external = this._appMicExternal;
+    this._appMicSession = null;
+    this._appMicExternal = null;
+    if (session && external) {
+      try { external.fireMessage({ type: "webrtc/stream/stop", payload: { session_id: session } }); }
+      catch { this._appMicError = "Phone microphone stop failed. End the call to release the connection."; }
+    }
   }
 
   _secureUrl() {
@@ -373,9 +451,8 @@ class ComelitDoorbellCard extends HTMLElement {
 
       pc.addTransceiver("video", { direction: "recvonly" });
 
-      // Mic: only possible on a secure origin (https / localhost).  On http
-      // navigator.mediaDevices is undefined by Chromium design — degrade to
-      // listen-only and say so.
+      // Secure browsers capture a track here. The Companion app can supply
+      // a separate native microphone stream on an internal HTTP connection.
       this._micAvailable = false;
       this._micError = "Microphone requires HTTPS (local TLS or remote URL)";
       let audioTransceiver;
@@ -403,6 +480,7 @@ class ComelitDoorbellCard extends HTMLElement {
         }
       } else {
         audioTransceiver = pc.addTransceiver("audio", { direction: "recvonly" });
+        if (this._state === "answered" && this._appMicrophone()) this._micAvailable = true;
       }
       // The RTSP backchannel accepts G.711 only. Avoid negotiating Opus
       // for the microphone: go2rtc relays codecs without transcoding them.
@@ -484,7 +562,10 @@ class ComelitDoorbellCard extends HTMLElement {
         }
       );
       if (generation !== this._connectionGeneration) unsub();
-      else this._unsub = unsub;
+      else {
+        this._unsub = unsub;
+        if (!navigator.mediaDevices?.getUserMedia && this._micAvailable && this._micWanted) this._startAppMicrophone();
+      }
     } catch (err) {
       if (generation !== this._connectionGeneration) return;
       this._setStatus(`Stream error: ${err?.message ?? err}`);
@@ -558,6 +639,7 @@ class ComelitDoorbellCard extends HTMLElement {
   }
 
   _teardownWebrtc() {
+    this._stopAppMicrophone();
     ++this._connectionGeneration;
     this._starting = false;
     if (this._retryTimer) {
@@ -596,16 +678,19 @@ class ComelitDoorbellCard extends HTMLElement {
   _setMicEnabled(enabled) {
     this._micWanted = enabled;
     this._micStream?.getAudioTracks().forEach((track) => { track.enabled = enabled; });
-    this._updateMicChip();
+    if (!enabled) this._stopAppMicrophone();
+    else if (!navigator.mediaDevices?.getUserMedia && this._appMicrophone()) this._startAppMicrophone();
+    this._updateView();
   }
-  _micEnabled() { return !!this._micStream?.getAudioTracks().some((track) => track.enabled); }
+  _micEnabled() { return !!this._appMicSession || !!this._micStream?.getAudioTracks().some((track) => track.enabled); }
   _toggleMic() { if (this._state === "answered" && this._micAvailable && !this._audioStalled) this._setMicEnabled(!this._micWanted); }
   _updateMicChip() {
     const chip = this.shadowRoot.getElementById("mic-chip");
     if (!chip) return;
-    this._actionLabel("mic-chip", this._micEnabled() ? "Mute my mic" : "Unmute my mic", this._micEnabled() ? "mdi:microphone" : "mdi:microphone-off");
+    const on = this._micEnabled() || (this._appMicStarting && this._micWanted);
+    this._actionLabel("mic-chip", on ? "Mute my mic" : "Unmute my mic", on ? "mdi:microphone" : "mdi:microphone-off");
     chip.disabled = this._state !== "answered" || !this._micAvailable || this._audioStalled;
-    chip.setAttribute("aria-pressed", String(this._micEnabled()));
+    chip.setAttribute("aria-pressed", String(on));
     chip.title = this._audioStalled ? "Source audio stalled — End or Reset to reconnect" : this._micAvailable ? "Control what you send to the entrance" : this._micError;
   }
   _playVideo(video) {
@@ -658,7 +743,7 @@ class ComelitDoorbellCard extends HTMLElement {
     root.getElementById("health").textContent = health
       ? `${health.connected ? "Connected" : "Disconnected"} · ${health.listener_active ? "Ring listener ready" : health.session_active ? "Call owns signaling" : "Ring listener unavailable"} · Conversation ${Math.floor(elapsed/60)}:${String(elapsed%60).padStart(2,"0")} · Source video: ${age(health.video_age)} · Source audio: ${age(health.audio_age)} · Mic frames sent: ${health.microphone_frames}`
       : "Checking intercom status…";
-    root.getElementById("mic-status").textContent = this._state === "answered" && !this._micAvailable ? this._micError : "";
+    root.getElementById("mic-status").textContent = this._state !== "answered" ? "" : this._appMicStarting ? "Connecting phone microphone…" : this._appMicError || (!this._micAvailable ? this._micError : "");
     const preview = this._hass?.states?.[this._config.image_entity];
     const imageAt = Date.parse(preview?.state);
     const eventAt = Date.parse(this._lastEventTs);
