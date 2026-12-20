@@ -6,6 +6,9 @@ import asyncio
 import contextlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from homeassistant.components.camera.webrtc import WebRTCClientConfiguration
+from webrtc_models import RTCConfiguration, RTCIceServer
+
 import pytest
 
 from custom_components.comelit_intercom.camera import (
@@ -529,6 +532,9 @@ def _wire_hass(cam):
     hass.data = {}
     hass.async_create_background_task = lambda coro, name: asyncio.get_event_loop().create_task(coro)
     cam.hass = hass
+    cam.async_get_webrtc_client_configuration = MagicMock(
+        return_value=WebRTCClientConfiguration(configuration=RTCConfiguration())
+    )
     return hass
 
 
@@ -544,7 +550,7 @@ class TestWebRtcSignaling:
         _wire_hass(camera)
         ws = _FakeWs(
             [
-                _FakeWsMsg({"type": "webrtc/answer", "value": "v=0\r\nanswer"}),
+                _FakeWsMsg({"type": "webrtc", "value": {"type": "answer", "sdp": "v=0\r\nanswer"}}),
                 _FakeWsMsg({"type": "webrtc/candidate", "value": "candidate:1 1 udp 1 1.2.3.4 8555 typ host"}),
                 _FakeWsMsg({"type": "unknown/thing", "value": "x"}),
             ]
@@ -560,7 +566,7 @@ class TestWebRtcSignaling:
 
         session.ws_connect.assert_awaited_once()
         assert session.ws_connect.call_args.args[0].startswith("http://localhost:11984/api/ws?src=comelit_intercom_")
-        assert ws.sent[0] == {"type": "webrtc/offer", "value": "v=0\r\noffer"}
+        assert ws.sent[0] == {"type": "webrtc", "value": {"type": "offer", "sdp": "v=0\r\noffer", "ice_servers": []}}
         kinds = [type(m).__name__ for m in sent]
         assert "WebRTCAnswer" in kinds
         assert "WebRTCCandidate" in kinds
@@ -577,7 +583,7 @@ class TestWebRtcSignaling:
         ws = _FakeWs(
             [
                 _FakeWsMsg(None, msg_type=_aiohttp.WSMsgType.BINARY),
-                _FakeWsMsg({"type": "webrtc/answer", "value": "v=0\r\nanswer"}),
+                _FakeWsMsg({"type": "webrtc", "value": {"type": "answer", "sdp": "v=0\r\nanswer"}}),
             ]
         )
         sent = []
@@ -595,7 +601,7 @@ class TestWebRtcSignaling:
     async def test_listener_swallows_stream_errors(self, camera):
         """A malformed frame must not surface as an unhandled background-task error."""
         _wire_hass(camera)
-        bad = _FakeWsMsg({"type": "webrtc/answer", "value": "x"})
+        bad = _FakeWsMsg({"type": "webrtc", "value": {"type": "answer", "sdp": "x"}})
         bad.json = MagicMock(side_effect=ValueError("not json"))
         ws = _FakeWs([bad])
         sent = []
@@ -669,7 +675,7 @@ class TestWebRtcSignaling:
             release.set()
             await offer
         assert ws.sent == [
-            {"type": "webrtc/offer", "value": "sdp"},
+            {"type": "webrtc", "value": {"type": "offer", "sdp": "sdp", "ice_servers": []}},
             {"type": "webrtc/candidate", "value": "candidate:1 1 udp 1 1.2.3.4 1 typ host"},
         ]
         camera.close_webrtc_session("sess_b")
@@ -1127,7 +1133,7 @@ async def test_app_microphone_reuses_an_explicitly_started_conversation(camera, 
     ):
         await camera.async_handle_async_webrtc_offer(MICROPHONE_OFFER, "native-mic", lambda _message: None)
     camera.coordinator.async_ensure_video.assert_not_awaited()
-    assert ws.sent == [{"type": "webrtc/offer", "value": MICROPHONE_OFFER}]
+    assert ws.sent == [{"type": "webrtc", "value": {"type": "offer", "sdp": MICROPHONE_OFFER, "ice_servers": []}}]
     camera.close_webrtc_session("native-mic")
     await asyncio.sleep(0)
 
@@ -1152,3 +1158,61 @@ async def test_end_during_native_microphone_setup_does_not_attach_to_a_replaceme
     assert sent[0].code == "conversation_ended"
     assert not camera._viewer_intents
     camera.coordinator.async_ensure_video.assert_not_awaited()
+
+
+@pytest.mark.parametrize("microphone", [False, True])
+async def test_go2rtc_receives_fresh_ha_stun_and_turn_configuration_for_every_peer(camera, microphone, caplog):
+    _wire_hass(camera)
+    camera.coordinator.video_session = MagicMock(active=True, answered=True)
+    configs = [
+        WebRTCClientConfiguration(
+            configuration=RTCConfiguration(ice_servers=[RTCIceServer(urls=["stun:stun.example:3478"])])
+        ),
+        WebRTCClientConfiguration(
+            configuration=RTCConfiguration(
+                ice_servers=[
+                    RTCIceServer(
+                        urls=["turn:relay.example:3478?transport=udp", "turns:relay.example:443?transport=tcp"],
+                        username="ephemeral-user",
+                        credential="private-test-credential",
+                    )
+                ]
+            )
+        ),
+    ]
+    camera.async_get_webrtc_client_configuration.side_effect = configs
+    offer = MICROPHONE_OFFER if microphone else "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n"
+    for i, config in enumerate(configs):
+        ws = _FakeWs([])
+        with patch(
+            "custom_components.comelit_intercom.camera.go2rtc_endpoint",
+            return_value=(_session_with_ws(ws), "http://localhost:11984"),
+        ):
+            await camera.async_handle_async_webrtc_offer(offer, f"peer-{i}", lambda _msg: None)
+        assert ws.sent[0] == {
+            "type": "webrtc",
+            "value": {
+                "type": "offer",
+                "sdp": offer,
+                "ice_servers": [server.to_dict() for server in config.configuration.ice_servers],
+            },
+        }
+        camera.close_webrtc_session(f"peer-{i}")
+        await asyncio.sleep(0)
+    assert camera.async_get_webrtc_client_configuration.call_count == 2
+    assert "private-test-credential" not in caplog.text
+
+
+async def test_structured_go2rtc_answer_without_sdp_is_reported(camera):
+    _wire_hass(camera)
+    ws = _FakeWs([_FakeWsMsg({"type": "webrtc", "value": {"type": "answer"}})])
+    sent = []
+    with patch(
+        "custom_components.comelit_intercom.camera.go2rtc_endpoint",
+        return_value=(_session_with_ws(ws), "http://localhost:11984"),
+    ):
+        await camera.async_handle_async_webrtc_offer("sdp", "bad-answer", sent.append)
+        await asyncio.sleep(0)
+    assert sent[0].code == "invalid_answer"
+    camera.close_webrtc_session("bad-answer")
+    await asyncio.sleep(0)

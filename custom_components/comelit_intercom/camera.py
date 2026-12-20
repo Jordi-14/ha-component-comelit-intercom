@@ -510,7 +510,20 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
         self._webrtc_sessions[session_id] = (ws, task)
         buffered = self._pending_candidates.pop(session_id, [])
         try:
-            await ws.send_json({"type": "webrtc/offer", "value": offer_sdp})
+            config = self.async_get_webrtc_client_configuration()
+            # HA's managed go2rtc has no server-side ICE servers by default.
+            # Match HA's provider: give each peer the same fresh STUN/TURN
+            # configuration as its browser/app, using go2rtc's object offer.
+            await ws.send_json(
+                {
+                    "type": "webrtc",
+                    "value": {
+                        "type": "offer",
+                        "sdp": offer_sdp,
+                        "ice_servers": [server.to_dict() for server in config.configuration.ice_servers],
+                    },
+                }
+            )
             for candidate in buffered:
                 await ws.send_json({"type": "webrtc/candidate", "value": candidate})
         except Exception as err:
@@ -528,9 +541,13 @@ class ComelitIntercomCamera(ComelitEntity, Camera):
                 data = msg.json()
                 mtype = data.get("type")
                 value = data.get("value")
-                if mtype == "webrtc/answer":
-                    _LOGGER.debug("WebRTC %s: answer from go2rtc (%d bytes)", session_id, len(value or ""))
-                    send_message(WebRTCAnswer(answer=value))
+                if mtype == "webrtc" and isinstance(value, dict) and value.get("type") == "answer":
+                    answer = value.get("sdp")
+                    if not isinstance(answer, str):
+                        send_message(WebRTCError(code="invalid_answer", message="go2rtc returned no SDP answer"))
+                        continue
+                    _LOGGER.debug("WebRTC %s: answer from go2rtc (%d bytes)", session_id, len(answer))
+                    send_message(WebRTCAnswer(answer=answer))
                 elif mtype == "webrtc/candidate" and value:
                     _LOGGER.debug("WebRTC %s: candidate from go2rtc: %.60s", session_id, value)
                     send_message(WebRTCCandidate(candidate=RTCIceCandidateInit(value)))

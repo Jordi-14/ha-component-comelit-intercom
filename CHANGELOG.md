@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0b17
+
+- Forward HA's current STUN/TURN configuration to every go2rtc video and native-microphone peer, matching HA's built-in provider. The previous raw SDP offer left the managed media server without ICE servers and could fail outside Wi-Fi.
+- Use go2rtc's structured offer/answer protocol while retaining trickle candidates. Relay credentials remain private and are refreshed from HA for each peer.
+
 ## 2.0.0b16
 
 - Keep phone notification navigation inside the Companion app with relative dashboard paths.

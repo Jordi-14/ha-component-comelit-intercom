@@ -59,3 +59,17 @@ old notification later: it must not start a conversation.
 iOS controls notification layout and may hide its contents until the phone is
 unlocked. Photo display, app navigation and microphone permission need a real
 phone test; API acceptance alone does not establish those outcomes.
+
+## Mobile data and remote media
+
+The HA app connection and the WebRTC media connection are separate. A reachable
+dashboard does not establish that video or voice can cross the two networks.
+The integration forwards HA's current ICE servers to both the client and the
+go2rtc server, including short-lived TURN credentials when HA supplies them.
+It does not open router ports or store a separate relay password.
+
+Test Live view and Talk with Wi-Fi off, then repeat a real ring and Answer.
+An ICE failure means media could not find a path. STUN can establish a direct
+path on many networks; restrictive carrier/home NAT may require a TURN relay.
+Use HA's standard WebRTC configuration or its configured Home Assistant Link
+relay for that case. Do not expose the go2rtc debug API for remote media.
