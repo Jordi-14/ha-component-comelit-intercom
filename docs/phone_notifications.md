@@ -1,0 +1,51 @@
+# Answer from your phone
+
+Use the Home Assistant Companion app with notifications enabled. The phone
+console uses the same tested native-call signaling as the desktop console.
+
+1. Enable **Video on ring** on the Comelit device. A real ring starts passive
+   video and captures a fresh still; it does not answer or enable a microphone.
+2. Put `custom:comelit-doorbell-card` on a phone dashboard. Configure the normal
+   camera/event/button entities, the Comelit `config_entry_id`, the last-ring
+   `image_entity`, and the two physically verified door entities. Set `secure_url`
+   to the HTTPS URL of this dashboard.
+3. Import [the phone notification blueprint](../blueprints/automation/comelit_intercom/phone_doorbell.yaml)
+   and select the event, image, phone notify action, HTTPS dashboard URL and entry.
+
+The notification waits up to ten seconds for a picture from the current ring.
+When a fresh picture is unavailable, it sends a text alert instead. The image
+uses the authenticated image proxy. No photo is written to a public folder.
+
+**Answer** opens the console and answers that specific live invitation. The
+console checks HA's current event, entry and server-monotonic ring age before
+answering. It consumes the link once. An expired alert never places a manual
+call or captures the microphone. Grant microphone permission when prompted.
+Tapping the notification body only opens the console; use Answer or Live view
+there. On iOS, expand/long-press the notification to see its action buttons.
+
+**Dismiss** clears that phone alert, without rejecting the visitor for other
+stations. The console's **Dismiss here** has the same local-only meaning.
+
+**Mute my mic** changes what the visitor hears. **Mute entrance sound** changes
+what you hear. Each has an independent icon and state. The door buttons retain
+their configured physical mappings and suppress repeated taps while a command
+is pending. Protocol acceptance does not measure a door's physical position.
+
+The console requires browser microphone support. If an app opens an internal
+HTTP address without that support, **Open secure intercom** carries the pending
+Answer to the configured HTTPS page. It does not answer silently without a mic.
+Microphone permission may still need to be granted on that page. Backgrounding
+or leaving this web console releases its microphone and owned conversation.
+
+## Test on the phone
+
+Close other intercom viewers. Ring once with the phone locked. Check that the
+notification shows the new visitor picture, expand it, then choose Answer.
+Allow the microphone, verify speech both ways, toggle each mute separately,
+and End. Repeat without refreshing. Ring once more and choose Dismiss: the
+alert should clear and other receivers should remain able to answer. Open an
+old notification later: it must not start a conversation.
+
+iOS controls notification layout and may hide its contents until the phone is
+unlocked. Photo display, app navigation and microphone permission need a real
+phone test; API acceptance alone does not establish those outcomes.

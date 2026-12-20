@@ -6,12 +6,12 @@ const path = require('node:path');
 function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}
 function setup({capture,deny=false}={}){
  let Card,requests=0,timerId=0;const audio=[],calls=[],timers=new Map(),nodes=new Map();
- const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',style:{},disabled:false,attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(){},append(){},play:async()=>{}});return nodes.get(id);};
+ const node=id=>{if(!nodes.has(id))nodes.set(id,{textContent:'',style:{},disabled:false,attrs:{},setAttribute(k,v){this.attrs[k]=v;},addEventListener(){},append(){},prepend(){},play:async()=>{}});return nodes.get(id);};
  const track={enabled:true,stopped:false,stop(){this.stopped=true;}};
  const stream={getAudioTracks:()=>[track],getTracks:()=>[track]};
- const context=vm.createContext({console:{info(){},warn(){}},Date,
+ const context=vm.createContext({console:{info(){},warn(){}},Date,URL,
   HTMLElement:class{attachShadow(){this.shadowRoot={getElementById:node};}getBoundingClientRect(){return {width:100,height:100};}},
-  document:{createElement:()=>node('door')},
+  document:{hidden:false,addEventListener(){},removeEventListener(){},createElement:()=>node('door')},
   customElements:{get(){},define(k,v){Card=v;}},
   window:{customCards:[],addEventListener(){},removeEventListener(){}},
   navigator:{mediaDevices:deny?undefined:{getUserMedia:async()=>{requests++;return capture?capture():stream;}}},
@@ -26,7 +26,7 @@ function setup({capture,deny=false}={}){
  const card=new Card();card.setConfig({camera_entity:'camera.intercom',doorbell_entity:'event.ring',start_entity:'button.start',answer_entity:'button.answer',stop_entity:'button.stop',doors:[]});
  const hass={states:{'camera.intercom':{state:'idle'},'event.ring':{state:'unknown',attributes:{}}},callService:async(...a)=>{calls.push(a);},callWS:async()=>({response:{session_active:false,connected:true,video_age:null,audio_age:null}}),connection:{sendMessagePromise:async()=>({}),subscribeMessage:async()=>()=>{}}};
  card.hass=hass;
- return {card,hass,track,stream,audio,calls,node,timers,requests:()=>requests};
+ return {card,hass,track,stream,audio,calls,node,timers,context,requests:()=>requests};
 }
 
 test('idle and HA state updates never request images or microphone access',()=>{
@@ -52,7 +52,7 @@ test('device ends call: stop microphone, clear video and recover next ring witho
  assert.equal(s.track.stopped,true);assert.equal(s.card._micWanted,false);assert.equal(s.card._state,'ended');assert.equal(s.card._pc,null);
  assert.equal(s.calls.length,1);
  s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};s.card.hass=s.hass;
- assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');
+ assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn-label').textContent,'Answer call');
 });
 test('new ring replaces stale answered state even without an intermediate idle update',async()=>{
  const s=setup();await s.card._answer();s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};s.card.hass=s.hass;
@@ -92,7 +92,7 @@ test('door controls dispatch the configured lock and actuator separately',async(
 });
 
 test('viewing a native ring keeps Answer semantics and never opens microphone',async()=>{
- const s=setup();s.card._state='ringing';await s.card._view();assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');assert.equal(s.requests(),0);
+ const s=setup();s.card._state='ringing';await s.card._view();assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn-label').textContent,'Answer call');assert.equal(s.requests(),0);
 });
 
 test('leaving an idle console never stops another viewer or an unanswered unviewed ring',()=>{
@@ -105,7 +105,7 @@ test('leaving a console-owned conversation stops local tracks and requests backe
 
 test('blocked browser playback provides an explicit user gesture recovery control',async()=>{
  const s=setup();s.node('stream').play=async()=>{throw new Error('NotAllowedError');};s.card._playVideo(s.node('stream'));await Promise.resolve();await Promise.resolve();
- assert.equal(s.card._playbackBlocked,true);assert.equal(s.node('speaker-btn').textContent,'Enable entrance sound');
+ assert.equal(s.card._playbackBlocked,true);assert.equal(s.node('speaker-btn-label').textContent,'Enable entrance sound');
  s.node('stream').play=async()=>{};s.card._toggleSpeaker();await Promise.resolve();assert.equal(s.card._playbackBlocked,false);assert.equal(s.node('stream').muted,false);
 });
 
@@ -124,7 +124,7 @@ test('an accepted call that never receives source audio also exposes the failure
 test('a new ring in the same HA update as old-call idle retains its Answer state',async()=>{
  const s=setup();await s.card._answer();s.hass.states['camera.intercom'].state='streaming';s.card.hass=s.hass;
  s.hass.states['camera.intercom'].state='idle';s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};
- s.card.hass=s.hass;assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');assert.equal(s.track.stopped,true);
+ s.card.hass=s.hass;assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn-label').textContent,'Answer call');assert.equal(s.track.stopped,true);
 });
 
 test('dismissing an unanswered native view closes local media without rejecting the visitor',async()=>{
@@ -140,7 +140,7 @@ test('leaving an unanswered native view preserves the invitation for other stati
 
 test('a live ring is shown when the Mac clock is behind HA',()=>{
  const s=setup();s.hass.states['event.ring']={state:new Date(Date.now()+300000).toISOString(),attributes:{event_type:'ring'}};
- s.card.hass=s.hass;assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn').textContent,'Answer call');
+ s.card.hass=s.hass;assert.equal(s.card._state,'ringing');assert.equal(s.node('answer-btn-label').textContent,'Answer call');
 });
 test('server ring health recovers the current invitation without browser wall-clock comparisons',()=>{
  const s=setup();s.card._syncRingHealth({ring_pending:true,ring_id:'one',ring_age:3});assert.equal(s.card._state,'ringing');
@@ -151,4 +151,70 @@ test('server polling does not redisplay a locally dismissed ring but accepts the
  s.card._syncRingHealth({ring_pending:true,ring_id:'one',ring_age:5});assert.equal(s.card._state,'idle');
  s.hass.states['event.ring']={state:new Date().toISOString(),attributes:{event_type:'ring'}};s.card.hass=s.hass;
  assert.equal(s.card._state,'ringing');
+});
+
+function notification(s, ring, entry='entry-one') {
+ s.card._config.config_entry_id='entry-one';
+ s.context.window.location={href:`https://ha.example/comelit-test/phone?comelit_answer=${encodeURIComponent(ring)}&comelit_entry=${entry}`};
+ s.context.window.history={state:{},replaceState(_state,_title,url){s.context.window.location.href=String(url);}};
+ s.card._readNotificationRequest();
+ s.card._connected=true;
+}
+function incoming(s, ring) {
+ s.hass.states['event.ring']={state:ring,attributes:{event_type:'ring'}};
+ s.card.hass=s.hass;
+ s.hass.callWS=async()=>({response:{session_active:true,connected:true,ring_pending:true,ring_id:ring,ring_age:4,audio_packets:1,audio_age:.1}});
+}
+test('notification Answer consumes its URL once and answers only the current native ring',async()=>{
+ const s=setup(),ring=new Date().toISOString();incoming(s,ring);notification(s,ring);
+ await s.card._pollHealth();await s.card._pollHealth();
+ assert.equal(s.calls.filter(c=>c[2].entity_id==='button.answer').length,1);
+ assert.equal(s.requests(),1);assert.equal(s.card._state,'answered');
+ assert.equal(new URL(s.context.window.location.href).searchParams.has('comelit_answer'),false);
+});
+test('an expired notification never falls back to a manual Talk call',async()=>{
+ const s=setup(),ring=new Date().toISOString();incoming(s,ring);notification(s,ring);
+ s.hass.callWS=async()=>({response:{session_active:false,connected:true,ring_pending:false,ring_age:40,ring_id:null}});
+ await s.card._pollHealth();assert.equal(s.calls.length,0);assert.equal(s.requests(),0);assert.match(s.card._status,/call has ended/);
+});
+test('an older notification cannot answer a newer visitor',async()=>{
+ const s=setup(),old=new Date(Date.now()-60000).toISOString(),ring=new Date().toISOString();incoming(s,ring);notification(s,old);
+ await s.card._pollHealth();assert.equal(s.calls.length,0);assert.equal(s.requests(),0);assert.equal(s.card._state,'ringing');
+});
+test('a notification scoped to another integration entry does nothing',async()=>{
+ const s=setup(),ring=new Date().toISOString();incoming(s,ring);notification(s,ring,'other-entry');
+ await s.card._pollHealth();assert.equal(s.calls.length,0);assert.equal(s.requests(),0);
+});
+test('Dismiss cancels a queued notification Answer before health polling resolves',async()=>{
+ const s=setup(),ring=new Date().toISOString();incoming(s,ring);notification(s,ring);
+ await s.card._dismiss();await s.card._pollHealth();assert.equal(s.calls.length,0);assert.equal(s.requests(),0);assert.equal(s.card._state,'idle');
+});
+test('HTTP phone context offers HTTPS without answering or silently losing the microphone',async()=>{
+ const s=setup({deny:true}),ring=new Date().toISOString();incoming(s,ring);notification(s,ring);
+ s.card._config.secure_url='https://ha.example/comelit-test/phone';
+ await s.card._pollHealth();assert.equal(s.calls.length,0);assert.equal(s.requests(),0);
+ assert.equal(s.node('secure-link').hidden,false);assert.equal(new URL(s.node('secure-link').href).searchParams.get('comelit_answer'),ring);
+ await s.card._answer();assert.equal(s.calls.length,0);
+});
+test('ring preview rejects a previous visitor image and refreshes the new still without starting media',()=>{
+ const s=setup(),ring=new Date().toISOString();s.card._config.image_entity='image.ring';
+ s.hass.states['image.ring']={state:new Date(Date.now()-60000).toISOString(),attributes:{entity_picture:'/api/image_proxy/image.ring'}};
+ incoming(s,ring);assert.equal(s.node('ring-image').hidden,true);
+ s.hass.states['image.ring'].state=new Date(Date.now()+1000).toISOString();s.card.hass=s.hass;
+ assert.equal(s.node('ring-image').hidden,false);const first=s.node('ring-image').src;
+ s.hass.states['image.ring'].state=new Date(Date.now()+2000).toISOString();s.card.hass=s.hass;
+ assert.notEqual(s.node('ring-image').src,first);assert.equal(s.calls.length,0);assert.equal(s.requests(),0);
+});
+test('rapid double taps on one door never duplicate its in-flight command',async()=>{
+ const s=setup(),d=deferred();s.hass.callService=async(...args)=>{s.calls.push(args);await d.promise;};
+ const door={name:'Exterior door',entity:'lock.exterior'};const opening=s.card._openDoor(door);
+ await s.card._openDoor(door);assert.equal(s.calls.length,1);d.resolve();await opening;assert.equal(s.card._doorBusy.size,0);
+});
+
+
+test('backgrounding the phone stops its microphone and cannot auto-answer in the background',async()=>{
+ const s=setup();s.card.connectedCallback();await s.card._answer();s.context.document.hidden=true;s.card._onVisibilityChanged();
+ assert.equal(s.track.stopped,true);assert.equal(s.calls.at(-1)[2].entity_id,'button.stop');
+ const ring=new Date().toISOString();incoming(s,ring);notification(s,ring);const before=s.calls.length;
+ await s.card._pollHealth();assert.equal(s.calls.length,before);
 });

@@ -1,0 +1,121 @@
+blueprint:
+  name: Comelit — phone doorbell
+  description: >-
+    Fresh ring preview with Answer and Dismiss. Enable Video on ring in the
+    integration first. Answer opens the console for that invitation only;
+    Dismiss clears this phone's alert and leaves other stations ringing.
+    Use an HTTPS console URL for browser microphone access.
+  domain: automation
+  input:
+    doorbell_event:
+      name: Doorbell event
+      selector:
+        entity:
+          domain: event
+    ring_image:
+      name: Last ring snapshot
+      selector:
+        entity:
+          domain: image
+    notify_service:
+      name: Phone notification action
+      description: For example notify.mobile_app_your_iphone
+      selector:
+        text:
+    dashboard_url:
+      name: HTTPS intercom console URL
+      selector:
+        text:
+    config_entry_id:
+      name: Comelit config entry ID
+      selector:
+        text:
+triggers:
+  - trigger: state
+    entity_id: !input doorbell_event
+    id: ring
+  - trigger: event
+    event_type: mobile_app_notification_action
+    event_data:
+      action: COMELIT_DISMISS
+    id: dismiss
+variables:
+  doorbell_entity: !input doorbell_event
+  image_entity: !input ring_image
+  notify_service: !input notify_service
+  dashboard_url: !input dashboard_url
+  config_entry_id: !input config_entry_id
+actions:
+  - choose:
+      - conditions: >-
+          {{ trigger.id == 'dismiss' and
+             trigger.event.data.get('action_data', {}).get('doorbell_entity') == doorbell_entity }}
+        sequence:
+          - variables:
+              dismissed: "{{ trigger.event.data.get('action_data', {}) }}"
+          - condition: template
+            value_template: >-
+              {{ dismissed.get('ring_event') and
+                 dismissed.get('tag') == 'comelit-doorbell-' ~ dismissed.get('ring_event') }}
+          - action: "{{ notify_service }}"
+            data:
+              message: clear_notification
+              data:
+                tag: "{{ dismissed.tag }}"
+    default:
+      - condition: template
+        value_template: >-
+          {{ trigger.id == 'ring' and trigger.from_state is not none and
+             trigger.to_state is not none and
+             trigger.to_state.attributes.get('event_type') == 'ring' and
+             0 <= as_timestamp(now()) - as_timestamp(trigger.to_state.state, 0) < 30 }}
+      - variables:
+          ring_event: "{{ trigger.to_state.state }}"
+          notification_tag: "{{ 'comelit-doorbell-' ~ trigger.to_state.state }}"
+      - wait_template: >-
+          {{ states(doorbell_entity) != ring_event or
+             as_timestamp(states(image_entity), 0) >= as_timestamp(ring_event, 0) }}
+        timeout: "00:00:10"
+        continue_on_timeout: true
+      - condition: template
+        value_template: >-
+          {{ states(doorbell_entity) == ring_event and
+             0 <= as_timestamp(now()) - as_timestamp(ring_event, 0) < 30 }}
+      - variables:
+          preview_ready: "{{ as_timestamp(states(image_entity), 0) >= as_timestamp(ring_event, 0) }}"
+          answer_url: >-
+            {{ dashboard_url ~ ('&' if '?' in dashboard_url else '?') ~
+               'comelit_answer=' ~ (ring_event | urlencode) ~
+               '&comelit_entry=' ~ (config_entry_id | urlencode) }}
+          preview_url: "{{ '/api/image_proxy/' ~ image_entity ~ '?v=' ~ (ring_event | urlencode) }}"
+      - variables:
+          notice:
+            url: "{{ dashboard_url }}"
+            tag: "{{ notification_tag }}"
+            group: comelit-intercom
+            notification_icon: mdi:doorbell-video
+            color: "#42c797"
+            action_data:
+              doorbell_entity: "{{ doorbell_entity }}"
+              ring_event: "{{ ring_event }}"
+              tag: "{{ notification_tag }}"
+            actions:
+              - action: URI
+                title: Answer
+                uri: "{{ answer_url }}"
+                authenticationRequired: true
+                icon: sfsymbols:phone.fill
+              - action: COMELIT_DISMISS
+                title: Dismiss
+                icon: sfsymbols:xmark.circle
+                destructive: true
+      - action: "{{ notify_service }}"
+        data:
+          title: Door intercom
+          message: >-
+            {{ 'Someone is at the entrance. Answer to talk, or dismiss this alert.' if preview_ready
+               else 'Someone is at the entrance. Preview unavailable — Answer to connect.' }}
+          data: >-
+            {{ dict(notice, image=preview_url, attachment={'content-type': 'jpeg'}) if preview_ready else notice }}
+mode: parallel
+max: 10

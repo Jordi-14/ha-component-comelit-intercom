@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0b15
+
+- Add a responsive phone console with fresh ring preview, accessible icon controls, independent audio mutes and separate door buttons. Repeated taps cannot duplicate an in-flight door command.
+- Add a reusable phone-notification blueprint: current-ring image, Answer and local Dismiss. An unavailable preview falls back to text; a newer ring supersedes an older pending notification.
+- Scope notification Answer links to their entry and current invitation, validate against server ring health and consume once. Expired alerts never fall back to manual calling.
+- Offer HTTPS when browser microphone access is unavailable and stop microphone capture when the console goes into the background.
+
 ## 2.0.0b14
 
 - Acknowledge pending call-setup DATA during Answer before waiting for the panel's audio response. Previously a direct Answer could discard setup retransmissions and deadlock the incoming audio handshake.

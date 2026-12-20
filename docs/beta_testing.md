@@ -1,4 +1,4 @@
-# Test Comelit Intercom 2.0.0b14
+# Test Comelit Intercom 2.0.0b15
 
 Requires **Home Assistant 2026.12.2+** with HA's go2rtc, stream and FFmpeg
 components. HACS/Marketplace installs the integration ZIP; restart HA and
@@ -31,6 +31,9 @@ once its dashboard/automations refer to the current entities.
 
 ## Intercom console
 
+For ring previews, actionable phone notifications and the mobile console, see
+[Answer from your phone](phone_notifications.md).
+
 Use `custom:comelit-doorbell-card`. This card stays idle until an explicit View,
 Talk or Answer action; a ring only changes its status. It never requests idle
 camera thumbnails or captures your microphone while waiting/viewing.
@@ -42,6 +45,9 @@ doorbell_entity: event.comelit_intercom_doorbell
 start_entity: button.comelit_intercom_start_video_feed
 answer_entity: button.comelit_intercom_answer_doorbell
 stop_entity: button.comelit_intercom_stop_video_feed
+image_entity: image.comelit_intercom_last_ring_snapshot
+# HTTPS URL of this console, for app contexts without browser microphone access:
+# secure_url: https://your-home-assistant.example/intercom/phone
 # Specify this when several Comelit entries are installed:
 # config_entry_id: your_entry_id
 doors:
