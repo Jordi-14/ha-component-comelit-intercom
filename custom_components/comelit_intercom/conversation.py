@@ -69,6 +69,9 @@ class Conversation:
             "occupied": self.connection is not None,
             "owned_by_you": own,
             "answering": own and not self.accepted,
+            "manual_reopen_wait": round(max(0, c._video_reopen_after - time.monotonic()), 1)
+            if own and not self.accepted and not c.inbound_ring_pending
+            else 0,
             "ring_id": self.ring_id,
             "ring_pending": c.inbound_ring_pending,
             "ring_age": max(0, time.monotonic() - c._last_ring_mono) if c._last_ring_mono is not None else None,

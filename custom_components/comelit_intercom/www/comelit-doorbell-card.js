@@ -225,8 +225,12 @@ class ComelitDoorbellCard extends HTMLElement {
     } catch (error) {
       if (operation !== this._operationGeneration) return;
       this._setMicEnabled(false);
-      this._teardownWebrtc();
-      this._state = previous === "ringing" ? "ringing" : "failed";
+      if (!this._owned && this._pc && ["viewing", "ringing"].includes(previous)) {
+        this._state = previous;
+      } else {
+        this._teardownWebrtc();
+        this._state = previous === "ringing" ? "ringing" : "failed";
+      }
       this._setStatus(`Answer failed: ${error.message}`);
     } finally {
       if (operation === this._operationGeneration) { this._busy = false; this._updateView(); }
@@ -431,6 +435,11 @@ class ComelitDoorbellCard extends HTMLElement {
       const result = {response: health};
       if (!this._connected) return;
       this._health = result.response;
+      if (operation === this._operationGeneration && this._busy && this._health?.answering) {
+        this._setStatus(this._health.manual_reopen_wait > 0
+          ? `Waiting for entrance to release · ${Math.ceil(this._health.manual_reopen_wait)} s`
+          : "Connecting to entrance…");
+      }
       this._occupied = !!this._health?.occupied;
       if (operation === this._operationGeneration && this._owned && !this._health?.owned_by_you) {
         this._owned = false;

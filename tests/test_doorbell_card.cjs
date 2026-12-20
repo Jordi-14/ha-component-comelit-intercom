@@ -301,3 +301,14 @@ test('server ownership rejection never requests the browser microphone',async()=
  const s=setup();const transport=s.hass.callWS;s.hass.callWS=async msg=>{if(msg.action==='answer')throw new Error('Already answered elsewhere');return transport(msg);};
  await s.card._answer();assert.equal(s.requests(),0);assert.equal(s.card._owned,false);assert.match(s.card._status,/elsewhere/);
 });
+
+test('a rejected Talk upgrade preserves an existing receive-only video',async()=>{
+ const s=setup();await s.card._view();const pc=s.card._pc;
+ const transport=s.hass.callWS;s.hass.callWS=async msg=>{if(msg.action==='answer')throw new Error('Panel not ready');return transport(msg);};
+ await s.card._answer();assert.equal(s.card._pc,pc);assert.equal(s.card._state,'viewing');assert.equal(s.requests(),0);assert.match(s.card._status,/Panel not ready/);
+});
+test('pending manual audio release shows a countdown rather than an unexplained connecting state',async()=>{
+ const s=setup();s.card._connected=true;s.card._busy=true;s.card._state='connecting';
+ s.hass.callWS=async()=>({answering:true,occupied:true,owned_by_you:true,session_active:false,manual_reopen_wait:12.4});
+ await s.card._pollHealth();assert.match(s.card._status,/Waiting for entrance.*13 s/);
+});

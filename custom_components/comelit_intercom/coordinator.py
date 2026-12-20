@@ -1647,6 +1647,11 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
                 await self._notify_video_state_change()
                 return session
             except BaseException:
+                # start() has released its failed outgoing session. Respect
+                # the same hardware settling interval as a successful hangup.
+                self._last_video_stop_mono = time.monotonic()
+                if session.manual_audio_used is True:
+                    self._video_reopen_after = time.monotonic() + MANUAL_AUDIO_REOPEN_DELAY
                 await self._ensure_vip_listener()
                 raise
             finally:
@@ -2047,6 +2052,12 @@ class ComelitLocalCoordinator(DataUpdateCoordinator[DeviceConfig]):
             else:
                 await self.async_start_video(by_user=True)
                 return True
+        if pending is None and current is not None and current._inbound is False:
+            # A manual view already owns an outgoing call. Reuse/upgrade its
+            # audio under the lifecycle lock; an inbound SETUP_ACK would ask
+            # the panel to answer an invitation that never existed.
+            await self.async_start_video(by_user=True)
+            return True
         async with self._answer_lock:
             if self._inbound_answered:
                 return True

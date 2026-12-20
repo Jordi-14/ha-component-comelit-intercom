@@ -2884,3 +2884,39 @@ def test_echoed_local_address_does_not_replace_the_call_peer():
     )
     session._note_peer_frame(echo)
     assert session._call_peer_address == "SB100001"
+
+
+async def test_failed_outgoing_media_start_hangs_up_before_discarding_device_handle():
+    """A 15-second no-media timeout must release the panel, not just local sockets."""
+    factory = TestStart()
+    config, client, receiver, rtsp = factory._make_mocks(no_media=True)
+    session = factory._make_session(config, client)
+
+    async def hangup():
+        assert session.active
+        assert session._outbound_device_rtpc is not None
+        assert session.rtp_receiver is receiver
+
+    session._hangup_outbound = AsyncMock(side_effect=hangup)
+    with (
+        patch("custom_components.comelit_intercom.video_call.RtpReceiver", return_value=receiver),
+        patch("custom_components.comelit_intercom.video_call.LocalRtspServer", return_value=rtsp),
+        patch("custom_components.comelit_intercom.video_call.ctpp_init_sequence", AsyncMock()),
+        pytest.raises(VideoCallError),
+    ):
+        await session.start()
+    session._hangup_outbound.assert_awaited_once()
+    assert not session.active
+    assert session.rtp_receiver is None
+
+
+async def test_outgoing_hangup_stops_after_bounded_unrelated_replies():
+    client = MagicMock(
+        send_binary=AsyncMock(), read_response=AsyncMock(return_value=b""), close_media_channel=AsyncMock()
+    )
+    session = VideoCallSession(client, MagicMock(apt_address="SB000001", apt_subaddress=1))
+    session._outbound_entrance = "SB100001"
+    with pytest.raises(TimeoutError, match="hangup acknowledgment"):
+        await session._hangup_outbound()
+    assert client.read_response.await_count == 64
+    await session._cleanup()

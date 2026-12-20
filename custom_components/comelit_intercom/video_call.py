@@ -737,7 +737,9 @@ class VideoCallSession:
             return receiver
 
         except BaseException as e:
-            await self._cleanup()
+            # A ready control session with no RTP is still occupying the panel.
+            # Release it before cleanup discards the device channel handles.
+            await self.stop(reason="outgoing startup failed")
             if not isinstance(e, Exception) or isinstance(e, VideoCallError):
                 raise
             raise VideoCallError(
@@ -883,10 +885,12 @@ class VideoCallSession:
                 await client.send_binary(ctpp, packet)
                 # Each transition is acknowledged separately in the app
                 # capture. Sending them all at once races panel teardown.
-                while True:
+                for _ in range(64):
                     response = await client.read_response(ctpp)
                     if len(response) >= 8 and response[:2] in (b"\x00\x18", b"\x20\x18"):
                         break
+                else:
+                    raise TimeoutError("No outgoing hangup acknowledgment")
             # Close the media channels only after the release reached the
             # panel, so it ends the call with its media still mapped and the
             # next call binds a fresh UDP socket.

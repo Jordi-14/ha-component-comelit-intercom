@@ -2595,3 +2595,41 @@ async def test_an_ended_native_invitation_is_not_started_again_as_a_new_call():
     with pytest.raises(Exception):
         await coord.async_ensure_video()
     coord.async_start_inbound_video.assert_not_awaited()
+
+
+@pytest.mark.parametrize("audio_requested", [False, True])
+async def test_talk_after_manual_view_uses_outbound_audio_not_native_answer(audio_requested):
+    """Live view -> Talk must not send an incoming SETUP_ACK on an outbound call."""
+    coord = _make_coordinator(with_client=True)
+    session = MagicMock(active=True, _inbound=False, _audio_requested=audio_requested)
+    session.entrance_address = coord._config.caller_address
+    session.async_enable_manual_audio = AsyncMock()
+    session.answer_inbound = AsyncMock(return_value=False)
+    coord._video_session = session
+    assert await coord.async_answer_inbound() is True
+    assert coord._video_session is session
+    session.answer_inbound.assert_not_awaited()
+    if audio_requested:
+        session.async_enable_manual_audio.assert_not_awaited()
+    else:
+        session.async_enable_manual_audio.assert_awaited_once()
+    assert coord._inbound_answered is False
+    assert coord._pending_inbound_ring is None
+
+
+@pytest.mark.parametrize("audio_used", [False, True])
+async def test_failed_outgoing_start_records_panel_release_interval(audio_used):
+    coord = _make_coordinator(with_client=True)
+    coord._ensure_vip_listener = AsyncMock()
+    session = MagicMock(manual_audio_used=audio_used)
+    session.start = AsyncMock(side_effect=RuntimeError("No media"))
+    with (
+        patch("custom_components.comelit_intercom.coordinator.VideoCallSession", return_value=session),
+        patch("custom_components.comelit_intercom.coordinator.time.monotonic", return_value=100),
+        pytest.raises(RuntimeError, match="No media"),
+    ):
+        await coord.async_start_video(by_user=True)
+    assert coord._last_video_stop_mono == 100
+    if audio_used:
+        assert coord._video_reopen_after == 120
+    coord._ensure_vip_listener.assert_awaited_once()
